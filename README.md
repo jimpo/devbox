@@ -157,7 +157,7 @@ wins, and a directory holding both is an error.
   (`.devbox/default.nix`, or `default.nix` next to `devbox.toml`). It imports
   what it wants from `devbox.builtinModules` (devbox's own) and `devbox.globalModules`
   (`~/.config/devbox/modules/`, shared across workspaces). Without one, the
-  workspace gets `devbox.builtinModules.default`: dotfiles, neovim, cargo-binstall, claude-code.
+  workspace gets `devbox.builtinModules.default`: dotfiles, neovim, cargo-binstall.
   Declarative, pinned, shared through the box's nix store. **Prefer it.**
 - **Script mods** (`<name>.sh`), named in `mods = [...]`, are idempotent bash
   scripts the provisioning driver runs. They are the escape hatch for what a
@@ -428,7 +428,7 @@ Everything after first boot is either the agent's **home-manager generation**
 # .devbox/default.nix  (or default.nix beside devbox.toml)
 { devbox, pkgs, ... }: {
   imports = with devbox; [
-    builtinModules.default    # the base profile: dotfiles, neovim, cargo-binstall, claude-code
+    builtinModules.default    # the base profile: dotfiles, neovim, cargo-binstall
     builtinModules.uv
     globalModules.rust        # ~/.config/devbox/modules/rust.nix (or rust/default.nix)
     ./extra.nix               # a sibling .nix file
@@ -541,19 +541,8 @@ build also needs system libraries, add a small script mod, for example
 `# /// mod` / `# packages = ["clang", "openssl-devel"]` / `# ///`.
 
 `devbox sync --mods` applies it to a live box. The opt-in built-in modules are
-`nodejs`, `uv`, `cloudflared`, `codex` and `gemini`. Each file's header says what it
+`nodejs`, `uv` and `cloudflared`. Each file's header says what it
 does.
-
-Claude Code is a module (in `builtinModules.default`). Other modules and your
-`default.nix` add to it with `devbox.claudeCode.plugins = [ "name@marketplace" ]`
-and `devbox.claudeCode.mcpServers.<name> = { url = ...; headers.Authorization =
-"Bearer \${TOKEN}"; }`; both go through the `claude` CLI. `codex` works the same
-way for `devbox.codex.mcpServers.<name> = { url = ...; bearerTokenEnvVar = "TOKEN"; }`, and `devbox.codex.settings.<key> = ...` merges
-into `~/.codex/config.toml` (by default `approval_policy = "never"` and
-`sandbox_mode = "danger-full-access"`). `gemini` (npm-installed, self-updating)
-takes `devbox.gemini.mcpServers.<name> = { url = ...; headers.Authorization =
-"Bearer \${TOKEN}"; }` and `devbox.gemini.settings.<key> = ...`, merged into
-`~/.gemini/settings.json` (by default `general.defaultApprovalMode = "yolo"`).
 
 ## Documentation
 
