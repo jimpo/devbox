@@ -12,7 +12,7 @@ security groups to configure), and **kubevirt** (`kube-NAME` VMs on a
 Kubernetes cluster). Every
 workspace gets the same base
 home-manager generation (jj, dotfiles, GitHub auth, ...) and base playbook of
-idempotent provisioning **mods** (Claude Code, repo bootstrap) that devbox
+idempotent provisioning **mods** (repo bootstrap) that devbox
 owns, adding only what's different via its `default.nix` and marker file. Full reference: `README.md` in this repo.
 
 **A box is not a workspace.** A *box* is a VM: provider, resources, image, and one
@@ -216,13 +216,7 @@ module over a script for anything a nix package can provide.
 one (`box-packages → kernel → nix`), which runs once per box as root, and the
 **workspace** one (`home-manager → repo-bootstrap`), which runs
 once per attachment in that workspace's account. A workspace appends scripts in
-`mods`. Claude Code is a module: set
-`devbox.claudeCode.mcpServers.<name> = { url; headers; }` and
-`devbox.claudeCode.plugins = [ "name@marketplace" ]` in `default.nix`. The opt-in
-`builtinModules.codex` installs Codex and takes
-`devbox.codex.mcpServers.<name> = { url; bearerTokenEnvVar; }`; likewise
-`builtinModules.gemini` for Gemini CLI (`devbox.gemini.mcpServers`, `devbox.gemini.settings`).
-For tooling nix can't provide (`Cargo.toml` → a rustup-managed toolchain):
+`mods`. For tooling nix can't provide (`Cargo.toml` → a rustup-managed toolchain):
 
 1. List it: `mods = ["rust"]` in the marker file.
 2. Write `<mods dir>/rust.sh` (`.devbox/mods/` or `mods/`, matching the marker)

@@ -131,20 +131,6 @@ notice; follow it with `box stop`/`box up`/`box sync --mods`.
   interactive zsh shows the `jimpo` theme; vim's `:colorscheme` is base16-chalk.
 - `github-auth`: with `GITHUB_TOKEN`, a private `git clone` needs no prompt as the
   agent and prompts as admin.
-- `claude-code`: `claude doctor` shows the auto-updater on;
-  `permissions.defaultMode` is `bypassPermissions` and survives a reconverge;
-  `claude plugin marketplace list` shows the official marketplace. With
-  `devbox.claudeCode.mcpServers`: `claude mcp list` shows them connected, and
-  `~/.claude.json` holds the literal `${…}`. With `devbox.claudeCode.plugins`:
-  `claude plugin list` shows them.
-- `codex` (`builtinModules.codex`): `codex update` re-runs the standalone
-  installer, `~/.zshenv` stays a store symlink, and `~/.codex/config.toml` holds
-  `approval_policy = "never"` and `sandbox_mode = "danger-full-access"` plus any
-  `devbox.codex.settings`, and keeps keys codex wrote itself (`[projects]`). With `devbox.codex.mcpServers`:
-  `codex mcp list` shows them.
-- `gemini` (`builtinModules.gemini`): `gemini` is in `~/.npm-global/bin`, and
-  `~/.gemini/settings.json` holds `general.defaultApprovalMode = "yolo"` plus any
-  `devbox.gemini.settings` / `mcpServers`, keeping keys gemini wrote itself.
 - `nodejs`: `node` is the LTS, and `npm install -g <cli>` succeeds and lands on the
   non-interactive PATH.
 - `cloudflared`: with a token the user unit is active and no token is visible in

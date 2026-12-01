@@ -270,12 +270,6 @@ RETIRED_MODS = {
     "cloudflared-tunnel":
         "`cloudflared`, which now installs the binary and runs the tunnel as a "
         "systemd user service",
-    "claude-code":
-        "the `claude-code` home-manager module (`builtinModules.claude-code`)",
-    "claude-github-mcp":
-        "`devbox.claudeCode.mcpServers` in your `default.nix`",
-    "claude-linear-mcp":
-        "`devbox.claudeCode.mcpServers` in your `default.nix`",
 }
 
 
