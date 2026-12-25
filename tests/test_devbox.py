@@ -1,6 +1,8 @@
 import dataclasses
 import json
 import argparse
+import tarfile
+import io
 import os
 import re
 import subprocess
@@ -1134,37 +1136,160 @@ def test_home_manager_is_an_agent_mod_that_needs_the_boxs_nix(isolated_mods):
     assert switch.index(" -- ") < switch.index("--no-write-lock-file")
 
 
-# ---- the workspace's default.nix and the global modules directory ----------
-def test_a_workspace_default_nix_ships_with_its_sibling_nix_files_only(
+# ---- the workspace's nix/ directory and the global modules directory -------
+def _nix_dir(config_dir):
+    nix_dir = config_dir / "nix"
+    nix_dir.mkdir(parents=True)
+    (nix_dir / "default.nix").write_text("{ ... }: { }\n# workspace\n")
+    return nix_dir
+
+
+def _workspace_paths(payload):
+    return sorted(p for p in payload if p.startswith("nix/workspace/"))
+
+
+def test_a_workspace_nix_directory_ships_whole_and_nothing_beside_it(
         isolated_mods, pubkey, tmp_path):
-    marker_dir = tmp_path / "ws"
-    devbox_dir = marker_dir / ".devbox"
-    devbox_dir.mkdir(parents=True)
-    (devbox_dir / "default.nix").write_text("{ ... }: { imports = [ ./extra.nix ]; }\n")
-    (devbox_dir / "extra.nix").write_text("{ ... }: { }\n")
+    devbox_dir = tmp_path / ".devbox"
+    nix_dir = _nix_dir(devbox_dir)
+    (nix_dir / "skill").mkdir()
+    (nix_dir / "skill" / "SKILL.md").write_text("# skill\n")
+    (nix_dir / "skill" / "run.sh").write_text("#!/bin/sh\n")
+    (nix_dir / "skill" / "run.sh").chmod(0o755)
+    (nix_dir / "logo.bin").write_bytes(b"\x00\xff\r\n")
+    (nix_dir / "alias").symlink_to("skill")
+    (nix_dir / ".git").mkdir()
+    (nix_dir / ".git" / "config").write_text("x\n")
     (devbox_dir / "secrets.env").write_text("TOKEN=s3cret\n")
-    payload = _payload_map(_workspace(marker_dir=marker_dir), _global_config(pubkey))
-    assert sorted(p for p in payload if p.startswith("nix/workspace/")) == [
-        "nix/workspace/default.nix", "nix/workspace/extra.nix"]
+    (devbox_dir / "extra.nix").write_text("{ }\n")
+    payload = _payload_map(_workspace(marker_dir=tmp_path), _global_config(pubkey))
+    assert _workspace_paths(payload) == [
+        "nix/workspace/alias", "nix/workspace/default.nix",
+        "nix/workspace/logo.bin", "nix/workspace/skill/SKILL.md",
+        "nix/workspace/skill/run.sh"]
     assert not any("s3cret" in pf.content for pf in payload.values())
 
+    with tarfile.open(fileobj=io.BytesIO(devbox.build_tarball(
+            list(payload.values()))), mode="r:gz") as tar:
+        assert tar.extractfile("nix/workspace/logo.bin").read() == b"\x00\xff\r\n"
+        assert tar.getmember("nix/workspace/skill/run.sh").mode == 0o755
+        link = tar.getmember("nix/workspace/alias")
+        assert link.issym() and link.linkname == "skill"
 
-def test_a_devbox_toml_workspace_default_nix_sits_at_the_root(isolated_mods, pubkey,
-                                                              tmp_path):
-    (tmp_path / "default.nix").write_text("{ ... }: { }\n")
+    out_dir = tmp_path / "out"
+    devbox.cli._write_payload(list(payload.values()), out_dir)
+    workspace_out = out_dir / "nix" / "workspace"
+    assert (workspace_out / "logo.bin").read_bytes() == b"\x00\xff\r\n"
+    assert (workspace_out / "alias" / "SKILL.md").read_text() == "# skill\n"
+
+
+@pytest.mark.parametrize("target", ["../secrets.env", "/etc/hostname",
+                                    "../nix/default.nix"])
+def test_a_symlink_leaving_the_nix_directory_is_an_error(
+        isolated_mods, pubkey, tmp_path, capsys, target):
+    (_nix_dir(tmp_path) / "leak").symlink_to(target)
+    with pytest.raises(SystemExit):
+        devbox.build_payload(_workspace(marker_dir=tmp_path, root_is_repo=False),
+                             _global_config(pubkey), "alice")
+    assert "leaves" in capsys.readouterr().err
+
+
+def test_a_symlinked_nix_directory_is_an_error(isolated_mods, pubkey, tmp_path,
+                                               capsys):
+    (tmp_path / "default.nix").write_text("{ }\n")
+    (tmp_path / "nix").symlink_to(".")
+    with pytest.raises(SystemExit):
+        devbox.build_payload(_workspace(marker_dir=tmp_path, root_is_repo=False),
+                             _global_config(pubkey), "alice")
+    assert "is a symlink" in capsys.readouterr().err
+
+
+def test_a_symlink_chain_leaving_the_nix_directory_is_an_error(
+        isolated_mods, pubkey, tmp_path, capsys):
+    # `b` reads as a path inside nix/, but `a` is followed first.
+    nix_dir = _nix_dir(tmp_path)
+    (nix_dir / "a").symlink_to(".")
+    (nix_dir / "b").symlink_to("a/../secrets.env")
+    with pytest.raises(SystemExit):
+        devbox.build_payload(_workspace(marker_dir=tmp_path, root_is_repo=False),
+                             _global_config(pubkey), "alice")
+    assert "leaves" in capsys.readouterr().err
+
+
+def test_default_nix_may_link_to_another_file_in_the_nix_directory(
+        isolated_mods, pubkey, tmp_path):
+    nix_dir = tmp_path / "nix"
+    nix_dir.mkdir()
+    (nix_dir / "dev.nix").write_text("{ }\n")
+    (nix_dir / "default.nix").symlink_to("dev.nix")
+    payload = _payload_map(_workspace(marker_dir=tmp_path, root_is_repo=False),
+                           _global_config(pubkey))
+    assert payload["nix/workspace/default.nix"].symlink
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads anything")
+@pytest.mark.parametrize("subdir,mode", [("locked", 0), (".", 0),
+                                         ("locked", 0o400)])
+def test_an_unreadable_directory_in_nix_is_an_error(isolated_mods, pubkey,
+                                                    tmp_path, capsys, subdir, mode):
+    locked = _nix_dir(tmp_path) / subdir
+    locked.mkdir(exist_ok=True)
+    if mode:
+        (locked / "asset").write_text("x\n")
+    locked.chmod(mode)
+    try:
+        with pytest.raises(SystemExit):
+            devbox.build_payload(_workspace(marker_dir=tmp_path, root_is_repo=False),
+                                 _global_config(pubkey), "alice")
+    finally:
+        locked.chmod(0o755)
+    assert "cannot read" in capsys.readouterr().err
+
+
+def test_a_dangling_default_nix_is_an_error(isolated_mods, pubkey, tmp_path,
+                                            capsys):
+    (tmp_path / "nix").mkdir()
+    (tmp_path / "nix" / "default.nix").symlink_to("gone.nix")
+    with pytest.raises(SystemExit):
+        devbox.build_payload(_workspace(marker_dir=tmp_path, root_is_repo=False),
+                             _global_config(pubkey), "alice")
+    assert "does not resolve" in capsys.readouterr().err
+
+
+def test_a_repo_checked_out_in_the_nix_directory_is_an_error(
+        isolated_mods, pubkey, tmp_path, capsys):
+    workspace = _workspace(marker_dir=tmp_path, root_is_repo=False,
+                           repos=[_repo(name="nix", mode="clone", url="https://x/y",
+                                        root=tmp_path.resolve())])
+    # Nothing checked out on the host (a guest-only clone): nothing to stage.
+    devbox.build_payload(workspace, _global_config(pubkey), "alice")
+    (tmp_path / "nix").mkdir()
+    devbox.build_payload(workspace, _global_config(pubkey), "alice")   # not staged
+    (tmp_path / "nix" / "default.nix").write_text("{ }\n")
+    devbox.build_payload(workspace, _global_config(pubkey), "alice")   # no checkout
+    (tmp_path / "nix" / ".git").mkdir()
+    with pytest.raises(SystemExit):
+        devbox.build_payload(workspace, _global_config(pubkey), "alice")
+    assert "Move the checkout" in capsys.readouterr().err
+
+
+def test_a_devbox_toml_workspace_nix_directory_sits_at_the_root(
+        isolated_mods, pubkey, tmp_path):
+    _nix_dir(tmp_path)
     (tmp_path / "frontend").mkdir()
     (tmp_path / "frontend" / "flake.nix").write_text("{ }\n")   # a repo's, not ours
     payload = _payload_map(_workspace(marker_dir=tmp_path, root_is_repo=False),
                            _global_config(pubkey))
-    assert sorted(p for p in payload if p.startswith("nix/workspace/")) == [
-        "nix/workspace/default.nix"]
+    assert _workspace_paths(payload) == ["nix/workspace/default.nix"]
 
 
-def test_without_a_default_nix_siblings_do_not_ship(isolated_mods, pubkey, tmp_path):
-    (tmp_path / "stray.nix").write_text("{ }\n")
+def test_a_default_nix_beside_the_config_is_ignored_with_a_warning(
+        isolated_mods, pubkey, tmp_path, capsys):
+    (tmp_path / "default.nix").write_text("{ }\n")
     payload = _payload_map(_workspace(marker_dir=tmp_path, root_is_repo=False),
                            _global_config(pubkey))
-    assert not any(p.startswith("nix/workspace/") for p in payload)
+    assert not _workspace_paths(payload)
+    assert "ignoring" in capsys.readouterr().err
 
 
 def test_the_global_modules_directory_ships_whole(monkeypatch, isolated_mods,
@@ -1233,7 +1358,7 @@ def test_nix_check_files_import_every_module(isolated_mods):
 
 
 def test_nix_check_files_include_a_workspaces_own_module(isolated_mods, tmp_path):
-    (tmp_path / "default.nix").write_text("{ }\n# workspace\n")
+    _nix_dir(tmp_path)
     payload = {pf.path: pf for pf in devbox.nix_check_files(tmp_path)}
     assert payload["nix/workspace/default.nix"].content.endswith("# workspace\n")
 
@@ -1294,6 +1419,32 @@ def test_cmd_nix_check_clears_a_reused_out_dir(monkeypatch, tmp_path,
     devbox.cli.cmd_nix_check(_nix_check_args(out_dir=str(out_dir)), None, None)
     assert not stale.exists()
     assert (out_dir / "nix" / "devbox-modules" / "neovim.nix").is_file()
+
+
+def test_cmd_nix_check_refuses_to_write_over_a_workspace(monkeypatch, tmp_path,
+                                                         isolated_mods, capsys):
+    monkeypatch.setattr(devbox.cli.shutil, "which", lambda p: f"/usr/bin/{p}")
+    monkeypatch.setattr(devbox.cli.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(devbox.cli, "find_workspace_opt", lambda start: None)
+    nix_dir = _nix_dir(tmp_path)
+    with pytest.raises(SystemExit):
+        devbox.cli.cmd_nix_check(_nix_check_args(out_dir=str(tmp_path)), None, None)
+    assert "would overwrite" in capsys.readouterr().err
+    assert sorted(p.name for p in nix_dir.iterdir()) == ["default.nix"]
+
+
+@pytest.mark.parametrize("out", [".", "nix", "nix/sub"])
+def test_cmd_nix_check_never_writes_into_this_workspaces_nix_directory(
+        monkeypatch, tmp_path, isolated_mods, capsys, out):
+    monkeypatch.setattr(devbox.cli.shutil, "which", lambda p: f"/usr/bin/{p}")
+    monkeypatch.setattr(devbox.cli.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(devbox.cli, "find_workspace_opt",
+                        lambda start: _marker(tmp_path, root_is_repo=False))
+    with pytest.raises(SystemExit):   # no nix/ yet
+        devbox.cli.cmd_nix_check(_nix_check_args(out_dir=str(tmp_path / out)),
+                                 None, None)
+    assert "would write into" in capsys.readouterr().err
+    assert not (tmp_path / "nix").exists()
 
 
 def test_cmd_nix_check_builds_only_when_asked(monkeypatch, tmp_path,

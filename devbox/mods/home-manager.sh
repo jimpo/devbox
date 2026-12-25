@@ -5,7 +5,7 @@
 # ///
 #
 # mod: home-manager - switch this account to the generation the payload's flake
-# describes: the workspace's default.nix and what it imports, assembled by
+# describes: the workspace's nix/default.nix and what it imports, assembled by
 # devbox into the payload's flake. One `home-manager switch` reconciles it.
 #
 # AGENT-SCOPED (the default runas), deliberately. The box's privileged account

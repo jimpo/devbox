@@ -153,8 +153,8 @@ wins, and a directory holding both is an error.
 
 **Home environment and mods.** A workspace configures its account two ways:
 
-- **`default.nix`**, a home-manager module beside the marker
-  (`.devbox/default.nix`, or `default.nix` next to `devbox.toml`). It imports
+- **`nix/default.nix`**, a home-manager module beside the marker
+  (`.devbox/nix/default.nix`, or `nix/default.nix` next to `devbox.toml`). It imports
   what it wants from `devbox.builtinModules` (devbox's own) and `devbox.globalModules`
   (`~/.config/devbox/modules/`, shared across workspaces). Without one, the
   workspace gets `devbox.builtinModules.default`: dotfiles, neovim, cargo-binstall.
@@ -422,36 +422,41 @@ dirty. Don't force it — check what the agent left uncommitted.
 Everything after first boot is either the agent's **home-manager generation**
 (preferred) or an idempotent bash **script mod**.
 
-### The generation: `default.nix`
+### The generation: `nix/default.nix`
 
 ```nix
-# .devbox/default.nix  (or default.nix beside devbox.toml)
+# .devbox/nix/default.nix  (or nix/default.nix beside devbox.toml)
 { devbox, pkgs, ... }: {
   imports = with devbox; [
     builtinModules.default    # the base profile: dotfiles, neovim, cargo-binstall
     builtinModules.uv
     globalModules.rust        # ~/.config/devbox/modules/rust.nix (or rust/default.nix)
-    ./extra.nix               # a sibling .nix file
+    ./extra.nix               # another file in nix/
   ];
   home.packages = [ pkgs.htop ];
+  configenv.agentSkills.headless-agents = ./headless-agents;   # nix/headless-agents/SKILL.md
 }
 ```
 
-- With no `default.nix`, the generation is `devbox.builtinModules.default`. Leave that
+- With no `nix/default.nix`, the generation is `devbox.builtinModules.default`. Leave that
   import out to drop the base profile (and with it configenv's dotfiles).
 - `jj` and `github-auth` are always in the generation; `repo-bootstrap` clones
   with them.
 - Built-in modules: `default`, `dotfiles`, `neovim`, `cargo-binstall`, `jj`,
   `github-auth`, `uv`, `nodejs`, `cloudflared`.
 - What travels to the box: the whole `~/.config/devbox/modules/` tree, and the
-  `.nix` files beside `default.nix` (not subdirectories, not other files). An
-  import of an absolute host path fails on the box.
+  whole workspace `nix/` tree (except `.git`), so relative paths to modules,
+  directories, templates and scripts just work. All of it lands in the
+  world-readable `/nix/store`, ignored files included: keep secrets out. A
+  symlink leaving `nix/` is an error (as are a symlinked `nix/`
+  and a repo checked out there), and an absolute host path fails
+  on the box.
 - The workspace's values are `config.devbox.workspace.{agentUser,
   homeDirectory, jjName, jjEmail}`.
 - Never put an `[env]` value in a module; read `~/.config/devbox/env` at run
   time.
 
-`devbox nix check` evaluates every module, and this workspace's `default.nix`,
+`devbox nix check` evaluates every module, and this workspace's `nix/default.nix`,
 on the host.
 
 ### Script mods
@@ -503,12 +508,12 @@ following. Runs on one box are serialized; a second waits for the first.
 ### Example: a rust workspace
 
 ```nix
-# .devbox/default.nix
+# .devbox/nix/default.nix
 { devbox, ... }: { imports = [ devbox.builtinModules.default ./rust.nix ]; }
 ```
 
 ```nix
-# .devbox/rust.nix
+# .devbox/nix/rust.nix
 { lib, pkgs, ... }:
 
 let
@@ -554,7 +559,7 @@ does.
 devbox is a personal tool, published for reference. It is opinionated: the base
 profile's `dotfiles` module imports the author's own
 [configenv](https://github.com/jimpo/configenv). To turn it off, write a
-`default.nix` that doesn't import `devbox.builtinModules.default`.
+`nix/default.nix` that doesn't import `devbox.builtinModules.default`.
 Issues and pull requests aren't actively monitored.
 
 ## License

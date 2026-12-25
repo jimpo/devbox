@@ -61,9 +61,9 @@ it through DEVBOX_PAYLOAD_DIR, which the driver exports into each mod.
 **The declarative half.** An attachment's payload also carries a home-manager
 flake (`nix/`, from NIX_DIR), which `mods/home-manager.sh` switches the agent
 account to. Its modules are not mods and are not named in `mods`: the
-workspace's own `default.nix` (beside its config file) imports what it wants
+workspace's own `nix/default.nix` (beside its config file) imports what it wants
 from `devbox.builtinModules` (devbox/modules/) and `devbox.globalModules`
-(~/.config/devbox/modules/), and with no `default.nix` the generation is
+(~/.config/devbox/modules/), and with no `nix/default.nix` the generation is
 `devbox.builtinModules.default`. See nix/flake.nix for the conventions.
 
 `nix/workspace.nix` is rendered per attachment (see render_workspace_nix) the
@@ -76,10 +76,12 @@ from __future__ import annotations
 
 import dataclasses
 import io
+import os
 import platform
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import tarfile
 import tomllib
@@ -87,7 +89,7 @@ from pathlib import Path
 from typing import Optional
 
 from .config import GLOBAL_CONFIG_PATH, BoxSpec, GlobalConfig, WorkspaceConfig
-from .util import die
+from .util import die, warn
 
 # The built-in mods (bash scripts) and the standalone driver, inside the
 # package so that `packages = ["devbox"]` ships them (see pyproject.toml).
@@ -106,8 +108,10 @@ BUILTIN_MODULES_DIR = Path(__file__).parent / "modules"
 # Global user mods (bash) and modules (nix), shared across a user's workspaces.
 GLOBAL_MODS_DIR = GLOBAL_CONFIG_PATH.parent / "mods"
 GLOBAL_MODULES_DIR = GLOBAL_CONFIG_PATH.parent / "modules"
-# A workspace's own module, beside its config file (`.devbox/default.nix` or
-# `<root>/default.nix`). Absent = `devbox.builtinModules.default`.
+# A workspace's own nix directory, beside its config file (`.devbox/nix/` or
+# `<root>/nix/`), and the module in it. The whole directory ships, assets
+# included. No module = `devbox.builtinModules.default`.
+WORKSPACE_NIX_SUBDIR = "nix"
 WORKSPACE_MODULE_FILE = "default.nix"
 # Where each module source lands under NIX_PAYLOAD_DIR (flake.nix reads these).
 NIX_BUILTIN_SUBDIR = "devbox-modules"
@@ -160,8 +164,13 @@ class PayloadFile:
     """One file in the provisioning payload, positioned relative to the payload
     root (the per-run temp dir the tarball is extracted into on the box)."""
     path: str          # relative path, e.g. "provision-driver.sh" or "mods/jj.sh"
-    content: str
+    content: str       # non-UTF-8 bytes are carried as surrogate escapes (see data)
     mode: int          # unix permission bits (e.g. 0o755, 0o644)
+    symlink: bool = False   # if set, `content` is the link's target
+
+    @property
+    def data(self) -> bytes:
+        return self.content.encode("utf-8", "surrogateescape")
 
 
 # ---- host identity resolution (jj / GitHub) ---------------------------------
@@ -234,13 +243,40 @@ def mods_dirs(mods_dir: Optional[Path], global_mods_dir: Optional[Path] = None,
 def _reject_nix_in_mods_dirs(mods_dir: Optional[Path]) -> None:
     """A `.nix` left in a mods directory from before modules moved out would
     otherwise be silently ignored."""
-    for base, dest in ((mods_dir, f"{WORKSPACE_MODULE_FILE} beside the config file"),
+    workspace_module = f"{WORKSPACE_NIX_SUBDIR}/{WORKSPACE_MODULE_FILE}"
+    for base, dest in ((mods_dir, f"{WORKSPACE_NIX_SUBDIR}/ beside the config file"),
                        (GLOBAL_MODS_DIR, str(GLOBAL_MODULES_DIR))):
         stray = sorted(base.glob("*.nix")) if base is not None and base.is_dir() else []
         if stray:
             die(f"{stray[0]}: home-manager modules no longer live in a mods "
                 f"directory. Move it to {dest} and import it from the "
-                f"workspace's {WORKSPACE_MODULE_FILE}.")
+                f"workspace's {workspace_module}.")
+
+
+def _entry_exists(path: Path) -> bool:
+    """os.path.lexists, except that "not allowed to look" is an error rather
+    than "no", which would silently drop the workspace's module."""
+    try:
+        path.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError as error:
+        die(f"cannot read {path}: {error.strerror}")
+    return True
+
+
+def reject_repos_in_nix_dir(workspace: WorkspaceConfig) -> None:
+    """A checkout inside `nix/` would take its ignored files into the store."""
+    nix_dir = (workspace.marker.config_path.parent / WORKSPACE_NIX_SUBDIR).resolve()
+    if not _entry_exists(nix_dir / WORKSPACE_MODULE_FILE):
+        return      # nothing is staged
+    for repo in workspace.repos:
+        # A checkout, not just a path: a guest-only clone's default host path
+        # may be nix/ itself.
+        if (repo.host.is_relative_to(nix_dir)
+                and any((repo.host / vcs).exists() for vcs in (".git", ".jj"))):
+            die(f"repo '{repo.name}' is checked out in {nix_dir}, which is copied "
+                f"whole into the world-readable nix store. Move the checkout.")
 
 
 def find_mod_script(name: str, mods_dir: Optional[Path],
@@ -291,7 +327,7 @@ def resolve_mod(name: str, mods_dir: Optional[Path],
         if (base / f"{name}.nix").is_file() or (base / name / "default.nix").is_file():
             die(f"'{name}' is a home-manager module, not a mod: drop it from "
                 f"`mods` and add `{attr}.{name}` to the imports of the "
-                f"workspace's {WORKSPACE_MODULE_FILE}.")
+                f"workspace's {WORKSPACE_NIX_SUBDIR}/{WORKSPACE_MODULE_FILE}.")
     dirs = ", ".join(str(d) for d in
                      mods_dirs(mods_dir, global_mods_dir, builtin_mods_dir)
                      if d is not None)
@@ -622,24 +658,68 @@ def render_workspace_nix(context: dict, check_all: bool = False) -> str:
         "}\n")
 
 
+def _payload_file(path: Path, dest: str) -> PayloadFile:
+    """A host file as-is: its exact bytes, and whether it is executable."""
+    return PayloadFile(dest, path.read_bytes().decode("utf-8", "surrogateescape"),
+                       0o755 if path.stat().st_mode & 0o111 else 0o644)
+
+
 def _tree_files(src: Path, dest: str, pattern: str) -> list:
-    """Every file under `src` matching `pattern`, as payload files under `dest`.
-    shortcut: text files only (PayloadFile holds str); a binary asset in a
-    module directory fails to decode - switch PayloadFile to bytes if needed."""
+    """Every file under `src` matching `pattern`, as payload files under `dest`."""
     if not src.is_dir():
         return []
-    return [PayloadFile(f"{dest}/{p.relative_to(src).as_posix()}", p.read_text(), 0o644)
+    return [_payload_file(p, f"{dest}/{p.relative_to(src).as_posix()}")
             for p in sorted(src.glob(pattern)) if p.is_file()]
 
 
-def nix_payload_files(context: dict, module_dir: Optional[Path] = None,
+def _workspace_nix_files(src: Path, dest: str) -> list:
+    """A workspace's whole nix directory, minus `.git`. Symlinks stay symlinks,
+    and one that leaves the directory is an error: it would dangle on the box,
+    and following it could copy a secret into the world-readable store."""
+    def unreadable(error: OSError):
+        die(f"cannot read {error.filename}: {error.strerror}")
+
+    paths = []
+    # os.walk, not rglob: rglob silently skips what it cannot read. A link to a
+    # directory is listed in `dirs` and not descended into.
+    for root, dirs, names in os.walk(src, onerror=unreadable):
+        paths += [Path(root, n) for n in dirs + names if n != ".git"]
+        dirs[:] = [d for d in dirs if d != ".git"]
+    files = []
+    for path in sorted(paths):
+        rel = path.relative_to(src)
+        name = f"{dest}/{rel.as_posix()}"
+        # lstat and not is_symlink/is_file: those answer False for what may not
+        # be looked at, which would drop it from the payload without a word.
+        try:
+            mode = path.lstat().st_mode
+            if stat.S_ISLNK(mode):
+                target = os.readlink(path)
+                # Both readings must stay inside: as written (what survives the
+                # move to the box) and as followed (through any link on the way).
+                written = os.path.normpath(os.path.join(rel.parent, target))
+                if (os.path.isabs(target) or written.split(os.sep)[0] == ".."
+                        or not Path(os.path.realpath(path)).is_relative_to(
+                            src.resolve())):
+                    die(f"{path}: symlink to {target} leaves {src}. Only what "
+                        f"is inside that directory travels to the box; copy the "
+                        f"target into it.")
+                files.append(PayloadFile(name, target, 0o777, symlink=True))
+            elif stat.S_ISREG(mode):
+                files.append(_payload_file(path, name))
+        except OSError as error:
+            unreadable(error)
+    return files
+
+
+def nix_payload_files(context: dict, config_dir: Optional[Path] = None,
                       check_all: bool = False) -> list:
     """The flake directory as payload files: the skeleton, the rendered
     `workspace.nix`, devbox's modules, the user's global modules (the whole
-    tree, so `<name>/default.nix` and its assets work), and - when `module_dir`
-    holds a `default.nix` - the workspace's `.nix` files beside it. Only
-    siblings travel: beside `devbox.toml` sit the repos, and beside
-    `.devbox/config.toml` the secrets."""
+    tree, so `<name>/default.nix` and its assets work), and the whole of
+    `<config_dir>/nix/` when it holds a `default.nix`. Nothing else in
+    `config_dir` travels: beside `devbox.toml` sit the repos, and beside either
+    config file the secrets."""
     if not (NIX_DIR / "flake.nix").is_file():
         die(f"devbox internal error: the home-manager flake is not at "
             f"{NIX_DIR} (broken install?)")
@@ -649,8 +729,24 @@ def nix_payload_files(context: dict, module_dir: Optional[Path] = None,
               if f.path != f"{NIX_PAYLOAD_DIR}/{NIX_WORKSPACE_FILE}"]
     files += _tree_files(BUILTIN_MODULES_DIR, f"{NIX_PAYLOAD_DIR}/{NIX_BUILTIN_SUBDIR}", "*.nix")
     files += _tree_files(GLOBAL_MODULES_DIR, f"{NIX_PAYLOAD_DIR}/{NIX_GLOBAL_SUBDIR}", "**/*")
-    if module_dir is not None and (module_dir / WORKSPACE_MODULE_FILE).is_file():
-        files += _tree_files(module_dir, f"{NIX_PAYLOAD_DIR}/{NIX_WORKSPACE_SUBDIR}", "*.nix")
+    if config_dir is not None:
+        nix_dir = config_dir / WORKSPACE_NIX_SUBDIR
+        module = nix_dir / WORKSPACE_MODULE_FILE
+        # A link here could take in secrets.env, this workspace's or another's.
+        if nix_dir.is_symlink():
+            die(f"{nix_dir} is a symlink. Make it a real directory.")
+        if _entry_exists(module):
+            files += _workspace_nix_files(
+                nix_dir, f"{NIX_PAYLOAD_DIR}/{NIX_WORKSPACE_SUBDIR}")
+            # A link can dangle once staged, and the flake would then silently
+            # fall back to the base profile.
+            # (The walk above has already refused a link that leaves nix/.)
+            if (not module.is_file() or ".git" in
+                    Path(os.path.realpath(module)).relative_to(nix_dir.resolve()).parts):
+                die(f"{module} does not resolve to a file that is staged.")
+        elif (config_dir / WORKSPACE_MODULE_FILE).is_file():
+            warn(f"ignoring {config_dir / WORKSPACE_MODULE_FILE}: the "
+                 f"workspace's module is {module}.")
     return files
 
 
@@ -664,12 +760,12 @@ CHECK_CONTEXT = {
 }
 
 
-def nix_check_files(module_dir: Optional[Path] = None,
+def nix_check_files(config_dir: Optional[Path] = None,
                     context: Optional[dict] = None) -> list:
     """The payload flake as `devbox nix check` evaluates it: the workspace's
     own module (if any) plus EVERY devbox and global module, so a typo in a
     module no workspace imports still fails the check."""
-    return nix_payload_files(context or CHECK_CONTEXT, module_dir, check_all=True)
+    return nix_payload_files(context or CHECK_CONTEXT, config_dir, check_all=True)
 
 
 # ---- payload assembly -------------------------------------------------------
@@ -720,6 +816,7 @@ def build_payload(workspace: WorkspaceConfig, gc: GlobalConfig, admin_user: str)
     _reject_nix_in_mods_dirs(workspace.marker.mods_dir)
     validate_playbooks(workspace)
     specs = load_mod_specs(workspace_playbook(workspace), workspace.marker.mods_dir)
+    reject_repos_in_nix_dir(workspace)
     context = _workspace_context(workspace, gc, admin_user)
     payload = _assemble(specs, context, SCOPE_WORKSPACE, workspace.repos)
     payload.extend(nix_payload_files(context, workspace.marker.config_path.parent))
@@ -734,10 +831,13 @@ def build_tarball(payload: list) -> bytes:
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
         for pf in payload:
-            data = pf.content.encode()
             info = tarfile.TarInfo(pf.path)
-            info.size = len(data)
             info.mode = pf.mode
             info.mtime = 0
-            tar.addfile(info, io.BytesIO(data))
+            if pf.symlink:
+                info.type, info.linkname = tarfile.SYMTYPE, pf.content
+                tar.addfile(info)
+            else:
+                info.size = len(pf.data)
+                tar.addfile(info, io.BytesIO(pf.data))
     return buf.getvalue()

@@ -13,7 +13,7 @@ Kubernetes cluster). Every
 workspace gets the same base
 home-manager generation (jj, dotfiles, GitHub auth, ...) and base playbook of
 idempotent provisioning **mods** (repo bootstrap) that devbox
-owns, adding only what's different via its `default.nix` and marker file. Full reference: `README.md` in this repo.
+owns, adding only what's different via its `nix/default.nix` and marker file. Full reference: `README.md` in this repo.
 
 **A box is not a workspace.** A *box* is a VM: provider, resources, image, and one
 privileged account. It is created on its own (`devbox box create dev [flags]`)
@@ -120,10 +120,10 @@ Two spellings, and which one you use says what shape the directory has:
 
 - **`<repo>/.devbox/config.toml`** — the workspace IS one repo; the marker hides
   in its tree. Mods go in `.devbox/mods/`, the home-manager module in
-  `.devbox/default.nix`.
+  `.devbox/nix/default.nix`.
 - **`<root>/devbox.toml`** — the workspace HOLDS repos, as children of the root.
   Nothing to hide from, so the marker is visible. Mods go in `<root>/mods/`,
-  the home-manager module in `<root>/default.nix`.
+  the home-manager module in `<root>/nix/default.nix`.
 
 devbox walks up for either, nearest level first; a directory with both errors.
 
@@ -192,7 +192,7 @@ src = ".claude/skills"
 ### Mods (provisioning)
 
 **The home environment is nix.** The agent's home-manager generation is the
-workspace's `default.nix` (`.devbox/default.nix`, or beside `devbox.toml`), a
+workspace's `nix/default.nix` (beside `devbox.toml`, or in `.devbox/`), a
 plain home-manager module that imports what it wants:
 
 ```nix
@@ -201,15 +201,18 @@ plain home-manager module that imports what it wants:
     builtinModules.default builtinModules.nodejs globalModules.rust ./extra.nix
   ];
   home.packages = [ pkgs.htop ];
+  configenv.agentSkills.my-skill = ./my-skill;   # nix/my-skill/SKILL.md
 }
 ```
 
 `devbox.builtinModules` are devbox's own (`default` = dotfiles + neovim +
 cargo-binstall; opt-ins `uv`, `nodejs`, `cloudflared`); `devbox.globalModules` are
 `~/.config/devbox/modules/<name>.nix` or `<name>/default.nix`, shared across
-workspaces. No `default.nix` means `devbox.builtinModules.default`. `jj` and
-`github-auth` are always included. Only the `.nix` files beside `default.nix`
-travel to the box. Run `devbox nix check` after any `.nix` change. Prefer a
+workspaces. No `nix/default.nix` means `devbox.builtinModules.default`. `jj` and
+`github-auth` are always included. The whole workspace `nix/` tree travels to
+the box (so reference local files and directories by relative path rather than
+inlining them) and nothing else beside it does; it lands in the world-readable
+store, so keep secrets out. Run `devbox nix check` after any `.nix` change. Prefer a
 module over a script for anything a nix package can provide.
 
 **Script mods** cover the rest. There are two built-in playbooks: the **box**
@@ -264,7 +267,7 @@ prints a warning naming the mod.
 
 Resolution is **workspace > global (`~/.config/devbox/mods`) > built-in** by name.
 A name that is a home-manager module (`mods = ["uv"]`) is an error saying which
-import to add to `default.nix`.
+import to add to `nix/default.nix`.
 Every mod must be idempotent (it runs on `create` *and* every `devbox sync
 --mods`): overwrite unconditionally or guard on "already done". A mod is the
 *only* workspace-level extension point: devbox's first-boot layer is one fixed

@@ -42,8 +42,8 @@ from .util import die, warn
 # the two shapes stay symmetric. Which one was found is the `root_is_repo` bit,
 # and it is what supplies each repo's default host path (see `_resolve_repos`).
 #
-# The workspace's home-manager module, `default.nix`, sits beside its config
-# file either way (see provision.WORKSPACE_MODULE_FILE).
+# The workspace's home-manager module, `nix/default.nix`, sits beside its config
+# file either way (see provision.WORKSPACE_NIX_SUBDIR).
 WORKSPACE_MARKER_FILE = "devbox.toml"       # <root>/devbox.toml
 REPO_MARKER_DIR = ".devbox"                 # <repo>/.devbox/
 REPO_MARKER_CONFIG = "config.toml"          # <repo>/.devbox/config.toml

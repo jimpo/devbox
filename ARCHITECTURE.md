@@ -151,7 +151,7 @@ the daemon's `min-free`/`max-free` reclaim space under pressure.
 A playbook name resolves to a `<name>.sh` in the three `mods_dirs` (workspace >
 global > built-in). Home-manager modules are not mods: they live in
 `devbox/modules/` and `~/.config/devbox/modules/`, and a workspace imports them
-from its `default.nix`. A `mods` entry naming a module dies with the import to
+from its `nix/default.nix`. A `mods` entry naming a module dies with the import to
 write instead, and a `.nix` left in a mods dir dies (`_reject_nix_in_mods_dirs`)
 rather than being silently ignored. A retired script name goes in
 `RETIRED_MODS`.
@@ -167,8 +167,9 @@ always imports those two).
 `zshenv.nix`. `nix_payload_files` assembles a real one per attachment: the
 skeleton, a rendered `workspace.nix`, `devbox-modules/` (devbox/modules),
 `my-modules/` (the whole `~/.config/devbox/modules` tree) and `workspace/` (the
-workspace's `default.nix` and its sibling `.nix` files only - beside
-`devbox.toml` sit the repos, beside `.devbox/config.toml` the secrets). That
+whole `nix/` directory beside the workspace's config file, minus `.git`). The
+repos and `secrets.env` sit outside `nix/`, so they can't reach the store;
+symlinks are kept as links and one leaving `nix/` is an error. That
 assembled layout is all nix sees (`devbox nix check` assembles one).
 
 - `flake.nix` `readDir`s `devbox-modules/` and `my-modules/` into the
