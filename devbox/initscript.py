@@ -8,7 +8,7 @@ script natively (it does not understand `#cloud-config`) - hence there is no
 cloud-config layer.
 
 The init script covers only genuine first-boot concerns (the login user + its
-SSH key, baseline packages, BASH_ENV wiring, hostname); provisioning (the mods)
+SSH keys, baseline packages, BASH_ENV wiring, hostname); provisioning (the mods)
 is driven entirely over SSH after boot (see cli.py / provision.py), not injected
 here, and so is a workspace's own setup (a workspace mod, not a first-boot hook).
 """
@@ -24,7 +24,7 @@ INIT_SCRIPT_PATH = Path(__file__).parent / "init-script.sh"
 
 def substitute_tokens(text: str, tokens: dict) -> str:
     """Literal token substitution (not {{...}}, which collides with cloud-init's
-    own jinja syntax). Only %DEVBOX_USER%, %DEVBOX_SSH_PUBKEY% and
+    own jinja syntax). Only %DEVBOX_USER%, %DEVBOX_SSH_AUTHORIZED_KEYS% and
     %DEVBOX_HOSTNAME% appear in the init script - the mods get their context via
     the environment (see provision.py), not %TOKEN%s."""
     for key, value in tokens.items():
@@ -36,7 +36,7 @@ def render_init_script(box: BoxSpec, gc: GlobalConfig) -> str:
     """The rendered first-boot user-data script for a box. Takes the box, not a
     workspace: first boot sets up the machine and its privileged account, and knows
     nothing about which workspaces will later attach to it."""
-    pubkey = gc.read_ssh_pubkey()
+    keys = gc.read_ssh_authorized_keys()
     if not INIT_SCRIPT_PATH.is_file():
         die(f"devbox internal error: init script not found at {INIT_SCRIPT_PATH} "
             f"(broken install?)")
@@ -47,14 +47,16 @@ def render_init_script(box: BoxSpec, gc: GlobalConfig) -> str:
         # init-script.sh), so that attaching a workspace reconverges an existing
         # box instead of needing a new one.
         "DEVBOX_USER": box.admin_user,
-        "DEVBOX_SSH_PUBKEY": pubkey,
+        "DEVBOX_SSH_AUTHORIZED_KEYS": keys,
         "DEVBOX_HOSTNAME": box.name,
     }
     # The tokens land inside single-quoted shell assignments, so a value
-    # carrying a quote or a newline would break out of (or corrupt) the script.
-    # Refuse rather than ship a mangled first boot.
+    # carrying a quote would break out of the script, and a newline would corrupt
+    # it everywhere but in the key list, which holds one key per line. Refuse
+    # rather than ship a mangled first boot.
     for key, value in tokens.items():
-        if "'" in value or "\n" in value:
+        multiline_ok = key == "DEVBOX_SSH_AUTHORIZED_KEYS"
+        if "'" in value or ("\n" in value and not multiline_ok):
             die(f"invalid value for %{key}%: must not contain a single quote or "
                 f"a newline (got {value!r})")
 

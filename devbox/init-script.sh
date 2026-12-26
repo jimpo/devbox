@@ -44,11 +44,11 @@ set -euo pipefail
 
 # ---- rendered tokens --------------------------------------------------------
 # Single-quoted so nothing in a substituted value is expanded by the shell.
-# render_init_script rejects values containing a single quote or a newline, so
-# these assignments cannot be broken out of.
+# render_init_script rejects values containing a single quote, so these
+# assignments cannot be broken out of. Only the key list spans lines.
 DEVBOX_USER='%DEVBOX_USER%'
 DEVBOX_HOME='/home/%DEVBOX_USER%'
-DEVBOX_SSH_PUBKEY='%DEVBOX_SSH_PUBKEY%'
+DEVBOX_SSH_AUTHORIZED_KEYS='%DEVBOX_SSH_AUTHORIZED_KEYS%'
 DEVBOX_HOSTNAME='%DEVBOX_HOSTNAME%'
 # Makes provisioned tools (jj / claude / a workspace's own rustup, ...) available
 # to NON-interactive bash (e.g. Claude Code's Bash tool): PAM exports BASH_ENV
@@ -136,12 +136,15 @@ install -d -m 0700 -o "$DEVBOX_USER" -g "$DEVBOX_GROUP" "$DEVBOX_HOME/.ssh"
 touch "$DEVBOX_HOME/.ssh/authorized_keys"
 chmod 0600 "$DEVBOX_HOME/.ssh/authorized_keys"
 chown "$DEVBOX_USER:$DEVBOX_GROUP" "$DEVBOX_HOME/.ssh/authorized_keys"
-# Idempotent: re-running must not duplicate the key.
-if ! grep -qxF "$DEVBOX_SSH_PUBKEY" "$DEVBOX_HOME/.ssh/authorized_keys"; then
-  printf '%s\n' "$DEVBOX_SSH_PUBKEY" >> "$DEVBOX_HOME/.ssh/authorized_keys"
-fi
+# Idempotent: re-running must not duplicate a key. One at a time: grep treats a
+# multi-line pattern as several, so any one present key would match them all.
+while IFS= read -r key; do
+  if ! grep -qxF -e "$key" "$DEVBOX_HOME/.ssh/authorized_keys"; then
+    printf '%s\n' "$key" >> "$DEVBOX_HOME/.ssh/authorized_keys"
+  fi
+done <<< "$DEVBOX_SSH_AUTHORIZED_KEYS"
 # SELinux (enforcing on Fedora): a mislabelled .ssh locks the box out. After the
-# key is written, and non-fatal, so a relabel failure never leaves it empty.
+# keys are written, and non-fatal, so a relabel failure never leaves it empty.
 if command -v restorecon >/dev/null 2>&1; then
   restorecon -R "$DEVBOX_HOME/.ssh" || log "restorecon failed"
 fi

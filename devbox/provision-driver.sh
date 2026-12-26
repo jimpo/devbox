@@ -61,7 +61,7 @@ fail() { echo "devbox: $*" >&2; exit 1; }
 command -v dnf >/dev/null || fail "this box predates the switch to Fedora/Amazon Linux (JIM-303); recreate it with devbox box destroy + box create"
 
 # Provisioning context for the mods (DEVBOX_*), safe to trace. Carries the
-# usernames and the host's public key, which the preamble authorizes for the
+# usernames and the SSH public keys, which the preamble authorizes for the
 # agent account. No secrets - that is what lets the payload be agent-readable.
 # shellcheck source=/dev/null
 [ -f "$HERE/context.env" ] && . "$HERE/context.env"
@@ -286,20 +286,23 @@ ensure_agent() {
     esac
   done
 
-  # The same host key that reaches the privileged user at first boot. The agent
+  # The same keys that reach the privileged user at first boot. The agent
   # alias needs a direct login: `jj git fetch` runs git-upload-pack as the login
   # user, and there is no sudo-ing through that.
-  if [ -n "${DEVBOX_SSH_PUBKEY:-}" ]; then
+  if [ -n "${DEVBOX_SSH_AUTHORIZED_KEYS:-}" ]; then
     home="$(user_home "$agent")"
     [ -n "$home" ] || fail "could not resolve the home directory of '$agent'"
     sudo install -d -o "$agent" -g "$agent" -m 0700 "$home/.ssh"
     sudo touch "$home/.ssh/authorized_keys"
     sudo chown "$agent:$agent" "$home/.ssh/authorized_keys"
     sudo chmod 0600 "$home/.ssh/authorized_keys"
-    # Idempotent: re-running must not duplicate the key.
-    if ! sudo grep -qxF "$DEVBOX_SSH_PUBKEY" "$home/.ssh/authorized_keys"; then
-      printf '%s\n' "$DEVBOX_SSH_PUBKEY" | sudo tee -a "$home/.ssh/authorized_keys" >/dev/null
-    fi
+    # Idempotent: re-running must not duplicate a key. One at a time: grep treats
+    # a multi-line pattern as several, so any one present key would match them all.
+    while IFS= read -r key; do
+      if ! sudo grep -qxF -e "$key" "$home/.ssh/authorized_keys"; then
+        printf '%s\n' "$key" | sudo tee -a "$home/.ssh/authorized_keys" >/dev/null
+      fi
+    done <<< "$DEVBOX_SSH_AUTHORIZED_KEYS"
     # SELinux (enforcing on Fedora): a mislabelled .ssh locks the agent out.
     if command -v restorecon >/dev/null 2>&1; then
       sudo restorecon -R "$home/.ssh" || echo "devbox: note: restorecon failed" >&2

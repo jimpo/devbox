@@ -240,7 +240,7 @@ create`.
 
 ### Global: `~/.config/devbox/config.toml`
 
-Optional; every key has a default.
+Every key has a default except `[ssh] authorized_keys`, which provisioning requires.
 
 ```toml
 libvirt_uri = "qemu:///system"
@@ -259,7 +259,10 @@ memory_mib = 12288
 disk_gb = 100
 
 [ssh]
-pubkey_path = "~/.ssh/id_ed25519.pub"
+authorized_keys = [             # required: public keys that may log in to a box
+  "ssh-ed25519 AAAA... laptop",
+  "ssh-ed25519 AAAA... desktop",
+]
 
 [jj]                            # default: the host's jj user.name/user.email
 name = "Your Name"
