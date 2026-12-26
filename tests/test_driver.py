@@ -167,7 +167,7 @@ class _Box:
             "DEVBOX_AGENT_USER": agent,
             "DEVBOX_WORKSPACE": workspace,
             "DEVBOX_ATTACH_HOST": host,
-            "DEVBOX_SSH_PUBKEY": "ssh-ed25519 AAAAtest user@host",
+            "DEVBOX_SSH_AUTHORIZED_KEYS": "ssh-ed25519 AAAAtest user@host",
             "DEVBOX_REPO_DIRS": ",".join(r.dir for r in repos),
         }))
         # Real renderer again: the `repos` file is the other half of the
@@ -320,6 +320,20 @@ def test_preamble_authorizes_the_host_key_for_the_agent_once(box):
     assert keys.count("ssh-ed25519 AAAAtest user@host") == 1
 
 
+def test_preamble_appends_a_second_key_beside_a_present_one(box):
+    first, second = "ssh-ed25519 AAAAtest user@host", "ssh-ed25519 BBBB desktop"
+    b = box([_spec("jj")])
+    assert b.run("--ensure-users").returncode == 0
+    context = b.payload / "context.env"
+    context.write_text(context.read_text() + devbox.render_env_file(
+        {"DEVBOX_SSH_AUTHORIZED_KEYS": f"{first}\n{second}"}))
+    for _ in range(2):
+        r = b.run("--ensure-users")
+        assert r.returncode == 0, r.stderr
+    keys = (b.homes / AGENT / ".ssh" / "authorized_keys").read_text()
+    assert keys.splitlines() == [first, second]
+
+
 def test_preamble_writes_bash_env_for_both_accounts(box):
     # BASH_ENV=/etc/devbox/bash_env resolves to whichever user's file applies, so
     # both accounts need one for provisioned tools to reach non-interactive bash.
@@ -411,7 +425,7 @@ def test_preamble_refuses_when_the_agent_is_in_a_root_equivalent_group(box):
 
 def test_ensure_agent_relabels_its_ssh_dir(box):
     b = box([_spec("jj")])
-    r = b.run("--ensure-agent", DEVBOX_SSH_PUBKEY="ssh-ed25519 AAAA test")
+    r = b.run("--ensure-agent", DEVBOX_SSH_AUTHORIZED_KEYS="ssh-ed25519 AAAA test")
     assert r.returncode == 0, r.stderr
     assert b.log("restorecon").strip() == f"-R {b.homes / AGENT}/.ssh"
 

@@ -84,7 +84,11 @@ bare name to `box create`.
 - `[kubevirt]` (all optional: `kubeconfig`, `context`, `namespace` = `workspaces`,
   `image_url`, `storage_class`) — enables the `kubevirt` provider.
 - `[defaults]` (vcpus/memory_mib/disk_gb — what `box create` falls back to),
-  `[ssh] pubkey_path`, `[base_image] url` — all defaulted.
+  `[base_image] url` — all defaulted.
+- `[ssh] authorized_keys` — **required** to provision: a list of SSH public key
+  strings, one line each. Keys are only appended; removing one from the list
+  does not remove it from a box. A new key reaches existing agent accounts on the
+  next provision run, but the privileged user gets keys only at first boot.
 
 ### Per-box — command-line flags only
 

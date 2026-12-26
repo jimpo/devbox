@@ -146,7 +146,6 @@ DEFAULT_MEMORY_MIB = 12288
 # is small next to a box that wedges mid-task with a full disk. `[defaults]
 # disk_gb` / `--disk` set it per host and per box.
 DEFAULT_DISK_GB = 100
-DEFAULT_SSH_PUBKEY_PATH = "~/.ssh/id_ed25519.pub"
 
 # EC2 AMI defaults (Amazon Linux 2023). The `2023.` position in the glob
 # excludes the -minimal-, -ecs- and -eks- variants. The global [ec2] section can
@@ -259,12 +258,13 @@ class GlobalConfig:
     vcpus: int
     memory_mib: int
     disk_gb: int
-    ssh_pubkey_path: Path
     jj_name: Optional[str]
     jj_email: Optional[str]
     # [env]: {KEY: EnvVar} credentials/vars injected into the shell env of one of
     # a box's two accounts (see sync.py). A workspace's [env] overrides per-key.
     env: dict = dataclasses.field(default_factory=dict)
+    # [ssh] authorized_keys: validated by read_ssh_authorized_keys.
+    ssh_authorized_keys: list = dataclasses.field(default_factory=list)
     aws: Optional[AwsConfig] = None      # shared AWS account creds
     ec2: Optional[Ec2Config] = None      # EC2-specific globals
     kubevirt: Optional[KubevirtConfig] = None
@@ -291,7 +291,7 @@ class GlobalConfig:
             known_sections={
                 "base_image": {"url", "gpg_key"},
                 "defaults": {"vcpus", "memory_mib", "disk_gb"},
-                "ssh": {"pubkey_path"},
+                "ssh": {"authorized_keys"},
                 "jj": {"name", "email"},
                 "env": _ANY_KEYS,  # arbitrary user-defined credentials/vars
                 "aws": {"region", "profile"},
@@ -314,7 +314,7 @@ class GlobalConfig:
             vcpus=defaults.get("vcpus", DEFAULT_VCPUS),
             memory_mib=defaults.get("memory_mib", DEFAULT_MEMORY_MIB),
             disk_gb=defaults.get("disk_gb", DEFAULT_DISK_GB),
-            ssh_pubkey_path=Path(ssh.get("pubkey_path", DEFAULT_SSH_PUBKEY_PATH)).expanduser(),
+            ssh_authorized_keys=ssh.get("authorized_keys", []),
             env=_resolve_env(data, path),
             # No built-in default, unlike every other field above - there's no
             # sensible guess for a person's identity. Validated lazily when the
@@ -333,15 +333,23 @@ class GlobalConfig:
             home_manager_rev=_resolve_rev(data, "home_manager_rev", "", path),
         )
 
-    def read_ssh_pubkey(self) -> str:
-        """The host's SSH public key, as a single line. Installed twice on a box:
-        into the privileged user's authorized_keys at first boot (initscript.py)
-        and into the agent user's by the provisioning driver (provision.py puts
-        it in the payload's context). Read through one place so both paths fail
-        the same way when it's missing."""
-        if not self.ssh_pubkey_path.is_file():
-            die(f"SSH public key not found: {self.ssh_pubkey_path}")
-        return self.ssh_pubkey_path.read_text().strip()
+    def read_ssh_authorized_keys(self) -> str:
+        """The SSH public keys, one per line. Installed twice on a box: into the
+        privileged user's authorized_keys at first boot (initscript.py) and into
+        the agent user's by the provisioning driver (provision.py puts them in
+        the payload's context). Validated here, not at load, so subcommands that
+        never provision don't need them."""
+        keys = self.ssh_authorized_keys
+        if not isinstance(keys, list) or not all(isinstance(k, str) for k in keys):
+            die("[ssh] authorized_keys must be a list of strings")
+        keys = [k.strip() for k in keys]
+        if not keys or not all(keys):
+            die(f"set [ssh] authorized_keys in {GLOBAL_CONFIG_PATH} to a list of "
+                f"SSH public keys (no empty entries)")
+        for key in keys:
+            if len(key.splitlines()) > 1:
+                die(f"[ssh] authorized_keys: an entry must be a single line (got {key!r})")
+        return "\n".join(keys)
 
 
 def _resolve_env(data: dict, config_path: Path) -> dict:
