@@ -12,7 +12,7 @@
 #   workspace.nix     rendered per attachment: agent user, home, jj identity
 #   devbox-modules/   devbox's own modules (devbox/modules/)
 #   my-modules/       the user's shared modules (~/.config/devbox/modules/)
-#   workspace/        the workspace's default.nix and its sibling .nix files
+#   workspace/        the workspace's nix/ directory, whole
 #
 # `devbox nix check` assembles one on the host and runs nix against it.
 #
@@ -51,7 +51,7 @@
 #   devbox.globalModules    ~/.config/devbox/modules/   shared across workspaces
 #
 # The generation is options.nix, zshenv.nix, `jj` and `github-auth` (always:
-# repo-bootstrap clones with them), plus the workspace's own `default.nix` -
+# repo-bootstrap clones with them), plus the workspace's own `nix/default.nix` -
 # or `devbox.builtinModules.default`, the base profile, when it has none:
 #
 #     { devbox, pkgs, ... }: {
@@ -61,9 +61,9 @@
 #       home.packages = [ pkgs.htop ];
 #     }
 #
-# A workspace's default.nix may import sibling `.nix` files (`./extra.nix`);
-# nothing else beside it travels to the box. A path outside the payload (an
-# absolute host path) evaluates on the host and fails on the box.
+# A workspace's nix/default.nix may reference anything inside nix/
+# (`./extra.nix`, `./some-skill`); nothing outside it travels to the box. An
+# absolute host path fails on the box.
 #
 # The workspace's values are `config.devbox.workspace`: agentUser,
 # homeDirectory, jjName, jjEmail. A setting that is global rather than

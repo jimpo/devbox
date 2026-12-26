@@ -55,9 +55,11 @@ from .config import (BoxSpec, DEFAULT_ADMIN_USER, DEFAULT_PROVIDER,
                      find_workspace_opt, known_hosts_path, parse_instance_name,
                      resolve_box_spec, resolve_instance, resolve_workspace)
 from .provision import (NIX_BUILTIN_SUBDIR, NIX_GLOBAL_SUBDIR, NIX_PAYLOAD_DIR,
-                        NIX_WORKSPACE_SUBDIR, build_box_payload, build_payload,
+                        NIX_WORKSPACE_SUBDIR, WORKSPACE_MODULE_FILE,
+                        WORKSPACE_NIX_SUBDIR,
+                        build_box_payload, build_payload,
                         build_tarball, nix_check_files, CHECK_CONTEXT,
-                        provision_log, resolve_env)
+                        provision_log, reject_repos_in_nix_dir, resolve_env)
 from .sync import run_envvars, run_sync
 from .providers import (AWS_PROVIDERS, AwsAuthError, InstanceSpec, all_providers,
                         auth_error_message, get_provider, is_auth_error)
@@ -1208,8 +1210,12 @@ def _write_payload(files: list, out_dir: Path) -> None:
     for pf in files:
         path = out_dir / pf.path
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(pf.content)
-        path.chmod(pf.mode)
+        if pf.symlink:
+            path.unlink(missing_ok=True)
+            path.symlink_to(pf.content)
+        else:
+            path.write_bytes(pf.data)
+            path.chmod(pf.mode)
 
 
 def cmd_nix_check(args: argparse.Namespace, gc: GlobalConfig, workspace=None) -> None:
@@ -1219,7 +1225,7 @@ def cmd_nix_check(args: argparse.Namespace, gc: GlobalConfig, workspace=None) ->
     check has to assemble: `devbox/nix/` is a skeleton, not a working flake -
     its options.nix imports the `workspace.nix` that only a rendered payload
     has. Every built-in and global module is imported, and inside a
-    workspace its default.nix too.
+    workspace its nix/default.nix too.
 
     Evaluating, not building, is the default: forcing the activation package's
     derivation catches every module error the nix module system can catch -
@@ -1237,17 +1243,18 @@ def cmd_nix_check(args: argparse.Namespace, gc: GlobalConfig, workspace=None) ->
             f"{', '.join(sorted(set(_NIX_SYSTEMS.values())))}.")
 
     marker = find_workspace_opt(args.workspace_dir or Path.cwd())
-    module_dir = marker.config_path.parent if marker is not None else None
+    config_dir = marker.config_path.parent if marker is not None else None
     # The pin keys apply here too: the workspace's (over the global's) if there
     # is one, else the global's.
     ctx = dict(CHECK_CONTEXT)
     cfg = gc
     if marker is not None and gc is not None:
         cfg = resolve_workspace(marker.root, gc)
+        reject_repos_in_nix_dir(cfg)
     if cfg is not None:
         ctx["DEVBOX_NIXPKGS_REV"] = cfg.nixpkgs_rev
         ctx["DEVBOX_HOME_MANAGER_REV"] = cfg.home_manager_rev
-    files = nix_check_files(module_dir, ctx)
+    files = nix_check_files(config_dir, ctx)
 
     with tempfile.TemporaryDirectory(prefix="devbox-nix-check.") as tmp:
         # Absolute, because the `path:` flakeref below is handed to nix as a
@@ -1256,6 +1263,17 @@ def cmd_nix_check(args: argparse.Namespace, gc: GlobalConfig, workspace=None) ->
         # --out-dir would still be imported. Only those, since --out-dir is a
         # directory the caller named.
         out_dir = Path(args.out_dir).resolve() if args.out_dir else Path(tmp)
+        # An assembled flake has no nix/default.nix, so one there is some
+        # workspace's source, which the lines below would overwrite.
+        if (out_dir / NIX_PAYLOAD_DIR / WORKSPACE_MODULE_FILE).exists():
+            die(f"--out-dir {out_dir} would overwrite the workspace module in "
+                f"its {NIX_PAYLOAD_DIR}/; name another directory.")
+        # And whatever is written into this workspace's nix/, with or without a
+        # module there yet, would be staged as part of it.
+        if config_dir is not None and (out_dir / NIX_PAYLOAD_DIR).is_relative_to(
+                (config_dir / WORKSPACE_NIX_SUBDIR).resolve()):
+            die(f"--out-dir {out_dir} would write into the workspace's "
+                f"{WORKSPACE_NIX_SUBDIR}/; name another directory.")
         for sub in (NIX_BUILTIN_SUBDIR, NIX_GLOBAL_SUBDIR, NIX_WORKSPACE_SUBDIR):
             shutil.rmtree(out_dir / NIX_PAYLOAD_DIR / sub, ignore_errors=True)
         _write_payload(files, out_dir)
@@ -1268,7 +1286,7 @@ def cmd_nix_check(args: argparse.Namespace, gc: GlobalConfig, workspace=None) ->
             overrides += ["--override-input", "home-manager",
                           f"github:nix-community/home-manager/{ctx['DEVBOX_HOME_MANAGER_REV']}"]
         modules = sorted(f.path.removeprefix(f"{NIX_PAYLOAD_DIR}/") for f in files
-                         if f.path.count("/") > 1)
+                         if f.path.count("/") > 1 and f.path.endswith(".nix"))
         print("Checking every devbox, global and workspace module:")
         print(f"  {', '.join(modules)}")
         if args.out_dir:

@@ -34,7 +34,7 @@ from a wheel.
   parsing, `requires` ordering, `scoped_runas`, the playbooks' exact contents,
   manifest/repos/env rendering, `RETIRED_MODS`.
 - **Nix rendering**: `render_workspace_nix`, `nix_payload_files` (what of a
-  workspace's `default.nix` directory and the global modules ships), the skeleton's
+  workspace's `nix/` directory and the global modules ships), the skeleton's
   contents, the flake's rolling refs and `home-manager.sh`'s arguments (run against a fake `nix`), and per-mod
   invariants (e.g. no `[env]` value in any payload file, the MCP headers'
   unexpanded `${…}`).
@@ -74,7 +74,7 @@ Assembles a payload flake in a temp dir (the skeleton, a placeholder
 forces `homeConfigurations.agent-<system>.activationPackage`.
 
 - **Every module is imported**, so a typo in one no workspace uses still fails.
-- Inside a workspace it imports that workspace's `default.nix` too.
+- Inside a workspace it imports that workspace's `nix/default.nix` too.
 - It reaches the network: `configenv` is a branch, re-resolved each run.
 - `--build` realises the closure (minutes). Only a build catches two packages
   claiming one profile path, or two `home.file`s claiming one home path.
