@@ -54,13 +54,13 @@ the repos. Repos are listed, never discovered by globbing for `.git`.
 ## First boot
 
 `initscript.py` renders `devbox/init-script.sh` (literal
-`%DEVBOX_USER%`/`%DEVBOX_SSH_PUBKEY%`/`%DEVBOX_HOSTNAME%`; `{{…}}` would collide
+`%DEVBOX_USER%`/`%DEVBOX_SSH_AUTHORIZED_KEYS%`/`%DEVBOX_HOSTNAME%`; `{{…}}` would collide
 with cloud-init's jinja) and every provider gets it as user-data. A shell script
 is the only user-data all three accept: cloud-init runs it on libvirt (NoCloud
 seed) and EC2, and Lightsail runs it natively but does not understand
 `#cloud-config`. It takes a `BoxSpec`, not a workspace. As root, it:
 
-1. creates the privileged user with NOPASSWD sudo and your SSH key (then relabels
+1. creates the privileged user with NOPASSWD sudo and your SSH keys (then relabels
    `.ssh` with `restorecon` where SELinux is enforcing, non-fatally) — first, so
    SSH never depends on dnf succeeding;
 2. sets the hostname (plus `preserve_hostname`);
@@ -112,7 +112,7 @@ or skipped:
 - `ensure_admin` wires the privileged account's `~/.bash_env`.
 - `ensure_agent` (workspace runs only; an empty `DEVBOX_AGENT_USER` means a box
   run) creates the account if absent — no supplementary groups, `0750` home,
-  locked password, your key — enables lingering so its systemd user services
+  locked password, your keys — enables lingering so its systemd user services
   outlive SSH sessions (a note, not a failure, without `loginctl`), and records
   ownership in `/etc/devbox/workspaces/<agent_user>`. It **refuses** an account
   owned by another workspace, one with no record (unless `--adopt`), or one that

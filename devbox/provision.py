@@ -543,10 +543,10 @@ def _box_context(admin_user: str, gc: GlobalConfig) -> dict:
     return {
         "DEVBOX_ADMIN_USER": admin_user,
         "DEVBOX_AGENT_USER": "",
-        # The host's public key, so the driver can authorize the same key for the
-        # agent accounts it creates. Public by definition - safe in the payload,
+        # The public keys, so the driver can authorize them for the agent
+        # accounts it creates. Public by definition - safe in the payload,
         # which carries no secrets.
-        "DEVBOX_SSH_PUBKEY": gc.read_ssh_pubkey(),
+        "DEVBOX_SSH_AUTHORIZED_KEYS": gc.read_ssh_authorized_keys(),
     }
 
 
@@ -573,7 +573,7 @@ def _workspace_context(workspace: WorkspaceConfig, gc: GlobalConfig, admin_user:
         # workspace is now being driven from somewhere else - a warning, never a
         # refusal.
         "DEVBOX_ATTACH_HOST": platform.node(),
-        "DEVBOX_SSH_PUBKEY": gc.read_ssh_pubkey(),
+        "DEVBOX_SSH_AUTHORIZED_KEYS": gc.read_ssh_authorized_keys(),
         "DEVBOX_JJ_NAME": jj_name,
         "DEVBOX_JJ_EMAIL": jj_email,
         "DEVBOX_REPO_DIRS": ",".join(r.dir for r in workspace.repos),

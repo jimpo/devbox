@@ -60,7 +60,7 @@ memory_mib = 4096
 disk_gb = 20
 
 [ssh]
-pubkey_path = "~/.ssh/other.pub"
+authorized_keys = ["ssh-ed25519 AAAA laptop", "ssh-ed25519 BBBB desktop"]
 
 [jj]
 name = "Alice Example"
@@ -79,7 +79,7 @@ SOME_API_KEY = "sk-123"
     assert gc.vcpus == 2
     assert gc.memory_mib == 4096
     assert gc.disk_gb == 20
-    assert gc.ssh_pubkey_path == devbox.Path("~/.ssh/other.pub").expanduser()
+    assert gc.ssh_authorized_keys == ["ssh-ed25519 AAAA laptop", "ssh-ed25519 BBBB desktop"]
     assert gc.jj_name == "Alice Example"
     assert gc.jj_email == "alice@example.com"
     assert gc.env == {"GITHUB_TOKEN": devbox.EnvVar("github_pat_example"),
@@ -655,10 +655,8 @@ def test_resolve_workspace_rejects_the_old_project_key(tmp_path, global_config):
 
 # ---- render_init_script -----------------------------------------------------
 @pytest.fixture
-def pubkey(tmp_path):
-    path = tmp_path / "id_ed25519.pub"
-    path.write_text("ssh-ed25519 AAAAtest user@host\n")
-    return path
+def ssh_keys():
+    return ["ssh-ed25519 AAAAtest user@host"]
 
 
 def _marker(root=None, root_is_repo=True):
@@ -723,12 +721,12 @@ def _box_args(name="dev", **kw):
     return argparse.Namespace(name=name, **fields)
 
 
-def _global_config(pubkey_path, jj_name="Alice Example", jj_email="alice@example.com",
+def _global_config(ssh_keys, jj_name="Alice Example", jj_email="alice@example.com",
                     env=None):
     return devbox.GlobalConfig(
         libvirt_uri="qemu:///system", network="default", cache_dir=devbox.Path("/tmp"),
         base_image_url="http://example/x.img", vcpus=6, memory_mib=1024, disk_gb=10,
-        ssh_pubkey_path=pubkey_path, jj_name=jj_name, jj_email=jj_email,
+        ssh_authorized_keys=ssh_keys, jj_name=jj_name, jj_email=jj_email,
         env=env if env is not None else {},
     )
 
@@ -738,27 +736,27 @@ def test_substitute_tokens_replaces_every_occurrence():
     assert devbox.substitute_tokens(text, {"A": "x", "B": "y"}) == "x and x and y"
 
 
-def test_render_init_script_is_a_bash_script(pubkey):
+def test_render_init_script_is_a_bash_script(ssh_keys):
     # The user-data every provider gets is a shell script (Lightsail runs
     # user-data natively; cloud-init runs a `#!` script on libvirt/ec2), so the
     # shebang and the abort-on-failure flags are load-bearing.
-    rendered = devbox.render_init_script(_box(), _global_config(pubkey))
+    rendered = devbox.render_init_script(_box(), _global_config(ssh_keys))
     assert rendered.startswith("#!/bin/bash\n")
     assert "set -euo pipefail" in rendered
     assert not rendered.startswith("#cloud-config")
 
 
-def test_render_init_script_substitutes_user_and_pubkey(pubkey):
-    gc = _global_config(pubkey)
+def test_render_init_script_substitutes_user_and_keys(ssh_keys):
+    gc = _global_config(ssh_keys)
     rendered = devbox.render_init_script(_box(), gc)
     assert "%DEVBOX_" not in rendered  # every token filled
     assert "DEVBOX_USER='alice'" in rendered
     assert "DEVBOX_HOME='/home/alice'" in rendered
-    assert "DEVBOX_SSH_PUBKEY='ssh-ed25519 AAAAtest user@host'" in rendered
+    assert "DEVBOX_SSH_AUTHORIZED_KEYS='ssh-ed25519 AAAAtest user@host'" in rendered
 
 
-def test_render_init_script_creates_the_user_with_key_and_sudo(pubkey):
-    rendered = devbox.render_init_script(_box(), _global_config(pubkey))
+def test_render_init_script_creates_the_user_with_key_and_sudo(ssh_keys):
+    rendered = devbox.render_init_script(_box(), _global_config(ssh_keys))
     assert "useradd" in rendered
     assert '"$DEVBOX_HOME/.ssh/authorized_keys"' in rendered
     assert "NOPASSWD:ALL" in rendered
@@ -768,16 +766,16 @@ def test_render_init_script_creates_the_user_with_key_and_sudo(pubkey):
     assert "usermod --shell" not in rendered
 
 
-def test_render_init_script_creates_the_user_before_installing_packages(pubkey):
+def test_render_init_script_creates_the_user_before_installing_packages(ssh_keys):
     # SSH access must not be gated on the (slow, network-dependent) package
     # step: a failure there still leaves a reachable, debuggable box.
-    rendered = devbox.render_init_script(_box(), _global_config(pubkey))
+    rendered = devbox.render_init_script(_box(), _global_config(ssh_keys))
     assert rendered.index("useradd") < rendered.index("dnf install")
     assert rendered.index("authorized_keys") < rendered.index("dnf install")
 
 
-def test_render_init_script_installs_the_base_packages(pubkey):
-    rendered = devbox.render_init_script(_box(), _global_config(pubkey))
+def test_render_init_script_installs_the_base_packages(ssh_keys):
+    rendered = devbox.render_init_script(_box(), _global_config(ssh_keys))
     for pkg in ("zsh", "vim-enhanced", "python3", "git", "git-lfs",
                 "ca-certificates", "rsync", "gcc", "gcc-c++", "make",
                 "pkgconf-pkg-config"):
@@ -788,21 +786,21 @@ def test_render_init_script_installs_the_base_packages(pubkey):
     assert "\n  curl" not in rendered
 
 
-def test_render_init_script_has_no_sudo_group_and_relabels_ssh(pubkey):
+def test_render_init_script_has_no_sudo_group_and_relabels_ssh(ssh_keys):
     # Neither Fedora nor AL2023 has a `sudo` group (sudoers.d grants access),
     # and a mislabelled ~/.ssh locks a box out under enforcing SELinux.
-    rendered = devbox.render_init_script(_box(), _global_config(pubkey))
+    rendered = devbox.render_init_script(_box(), _global_config(ssh_keys))
     assert "--groups sudo" not in rendered
     assert "cli.github.com" not in rendered
     assert 'restorecon -R "$DEVBOX_HOME/.ssh"' in rendered
 
 
-def test_render_init_script_wires_bash_env_through_a_shared_stub(pubkey):
+def test_render_init_script_wires_bash_env_through_a_shared_stub(ssh_keys):
     # /etc/environment is ONE system-wide table and the box has two accounts, so
     # it must not name a per-user path there (one user would source the other's
     # file). It points at a stub that resolves $HOME in bash, where expansion
     # actually works - pam_env's /etc/environment parsing is plain KEY=VALUE.
-    rendered = devbox.render_init_script(_box(), _global_config(pubkey))
+    rendered = devbox.render_init_script(_box(), _global_config(ssh_keys))
     assert "BASH_ENV_STUB='/etc/devbox/bash_env'" in rendered
     assert "/home/alice/.bash_env" not in rendered
     assert "/home/agentbot/.bash_env" not in rendered
@@ -810,24 +808,24 @@ def test_render_init_script_wires_bash_env_through_a_shared_stub(pubkey):
     assert "/etc/environment" in rendered
 
 
-def test_render_init_script_creates_only_the_privileged_user(pubkey):
+def test_render_init_script_creates_only_the_privileged_user(ssh_keys):
     # A workspace's agent account is deliberately NOT a first-boot concern:
     # user-data runs once, so an account born here could never reach an existing
     # box, and attaching a second workspace would need a rebuild. The driver
     # creates them instead - which is why first boot takes a box, not a workspace.
-    rendered = devbox.render_init_script(_box(), _global_config(pubkey))
+    rendered = devbox.render_init_script(_box(), _global_config(ssh_keys))
     assert "agentbot" not in rendered
     assert rendered.count("useradd") == 1
 
 
-def test_render_init_script_locks_down_the_home_directory(pubkey):
+def test_render_init_script_locks_down_the_home_directory(ssh_keys):
     # Ubuntu's default HOME_MODE is 0755, which would let the unprivileged agent
     # read the privileged user's entire home.
-    rendered = devbox.render_init_script(_box(), _global_config(pubkey))
+    rendered = devbox.render_init_script(_box(), _global_config(ssh_keys))
     assert "--key HOME_MODE=0750" in rendered
 
 
-def _run_init_script_useradd(tmp_path, pubkey, admin_user, group_exists):
+def _run_init_script_useradd(tmp_path, ssh_keys, admin_user, group_exists):
     """Run the rendered init script up to its `useradd` and return that argv.
 
     Fakes on PATH: `id` says the account is missing, `getent group` answers
@@ -848,64 +846,73 @@ def _run_init_script_useradd(tmp_path, pubkey, admin_user, group_exists):
         path.chmod(0o755)
     script = tmp_path / "init.sh"
     script.write_text(devbox.render_init_script(_box(admin_user=admin_user),
-                                                _global_config(pubkey)))
+                                                _global_config(ssh_keys)))
     r = subprocess.run(["bash", str(script)], capture_output=True, text=True,
                        env={**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}"})
     assert r.returncode != 0  # stopped by the failing fake passwd, as intended
     return log.read_text().splitlines()
 
 
-def test_render_init_script_creates_a_group_of_the_accounts_name(tmp_path, pubkey):
-    argv = _run_init_script_useradd(tmp_path, pubkey, "alice", group_exists=False)
+def test_render_init_script_creates_a_group_of_the_accounts_name(tmp_path, ssh_keys):
+    argv = _run_init_script_useradd(tmp_path, ssh_keys, "alice", group_exists=False)
     assert "--user-group" in argv
     assert "--gid" not in argv
     assert argv[-1] == "alice"
 
 
-def test_render_init_script_joins_an_existing_group_of_the_accounts_name(tmp_path, pubkey):
+def test_render_init_script_joins_an_existing_group_of_the_accounts_name(tmp_path, ssh_keys):
     # Some cloud images ship an `admin` group, and `admin` is the default
     # account name: `--user-group` refuses to create a group that exists, which
     # aborted first boot before the account (and its SSH key) existed.
-    argv = _run_init_script_useradd(tmp_path, pubkey, "admin", group_exists=True)
+    argv = _run_init_script_useradd(tmp_path, ssh_keys, "admin", group_exists=True)
     assert "--user-group" not in argv
     assert argv[argv.index("--gid") + 1] == "admin"
     assert argv[-1] == "admin"
 
 
-def test_render_init_script_hostname_is_the_box_name(pubkey):
+def test_render_init_script_hostname_is_the_box_name(ssh_keys):
     # The hostname is the box's, not any workspace's: several workspaces share it.
     rendered = devbox.render_init_script(_box(name="aws-mybox"),
-                                         _global_config(pubkey))
+                                         _global_config(ssh_keys))
     assert "DEVBOX_HOSTNAME='aws-mybox'" in rendered
 
 
-def test_render_init_script_carries_no_provisioning_payload(pubkey):
+def test_render_init_script_carries_no_provisioning_payload(ssh_keys):
     # Provisioning is over SSH: the init script only does base setup - no
     # driver, no mods, no [env] creds.
-    gc = _global_config(pubkey, env={"GITHUB_TOKEN": "github_pat_x"})
+    gc = _global_config(ssh_keys, env={"GITHUB_TOKEN": "github_pat_x"})
     rendered = devbox.render_init_script(_box(), gc)
     assert "provision-driver.sh" not in rendered
     assert "github_pat_x" not in rendered
 
 
-def test_render_init_script_missing_pubkey_dies(tmp_path):
-    gc = _global_config(tmp_path / "missing.pub")
+@pytest.mark.parametrize("keys", [
+    [], [""], "ssh-ed25519 AAAA a", [3], ["ssh-ed25519 AAAA a\nssh-ed25519 BBBB b"],
+    ["ssh-ed25519 AAAAtest o'brien@host"],  # would break out of the quoted token
+])
+def test_render_init_script_bad_authorized_keys_die(keys, capsys):
     with pytest.raises(SystemExit):
-        devbox.render_init_script(_box(), gc)
+        devbox.render_init_script(_box(), _global_config(keys))
+    assert "AUTHORIZED_KEYS" in capsys.readouterr().err.upper()
 
 
-def test_render_init_script_quote_in_a_token_dies(tmp_path):
-    # Tokens land inside single-quoted shell assignments; a value with a quote
-    # would break out of the assignment and mangle first boot.
-    path = tmp_path / "id_ed25519.pub"
-    path.write_text("ssh-ed25519 AAAAtest o'brien@host\n")
-    with pytest.raises(SystemExit):
-        devbox.render_init_script(_box(), _global_config(path))
+def test_render_init_script_appends_only_the_missing_keys(tmp_path):
+    rendered = devbox.render_init_script(
+        _box(), _global_config(["ssh-ed25519 AAAA a", "ssh-ed25519 BBBB b"]))
+    assignment = rendered[rendered.index("DEVBOX_SSH_AUTHORIZED_KEYS='"):
+                          rendered.index("DEVBOX_HOSTNAME=")]
+    start = rendered.index("while IFS= read -r key")
+    loop = rendered[start:rendered.index("\n", rendered.index("done <<<", start))]
+    keys_file = tmp_path / ".ssh" / "authorized_keys"
+    keys_file.parent.mkdir()
+    keys_file.write_text("ssh-ed25519 AAAA a\n")
+    subprocess.run(["bash", "-c", f"DEVBOX_HOME={tmp_path}\n{assignment}{loop}"], check=True)
+    assert keys_file.read_text() == "ssh-ed25519 AAAA a\nssh-ed25519 BBBB b\n"
 
 
-def test_render_init_script_parses_as_bash(pubkey, tmp_path):
+def test_render_init_script_parses_as_bash(ssh_keys, tmp_path):
     rendered = devbox.render_init_script(_box(name="aws-mybox"),
-                                         _global_config(pubkey))
+                                         _global_config(ssh_keys))
     script = tmp_path / "init.sh"
     script.write_text(rendered)
     assert devbox.subprocess.run(["bash", "-n", str(script)]).returncode == 0
@@ -914,21 +921,21 @@ def test_render_init_script_parses_as_bash(pubkey, tmp_path):
 GUARD = 'if [ -z "${BASH_VERSION:-}" ]; then exec /bin/bash "$0" "$@"; fi'
 
 
-def test_render_init_script_re_execs_under_bash_before_any_bashism(pubkey):
+def test_render_init_script_re_execs_under_bash_before_any_bashism(ssh_keys):
     # Lightsail runs user-data under /bin/sh (dash) and ignores the shebang, so
     # the script re-execs itself under bash. The guard is only load-bearing if
     # it precedes EVERY bashism - `set -o pipefail` and the packages array both
     # abort dash on the spot ("set: Illegal option -o pipefail").
-    rendered = devbox.render_init_script(_box(), _global_config(pubkey))
+    rendered = devbox.render_init_script(_box(), _global_config(ssh_keys))
     assert GUARD in rendered
     assert 0 < rendered.index(GUARD) < rendered.index("set -euo pipefail")
     assert rendered.index(GUARD) < rendered.index("DEVBOX_PACKAGES=(")
 
 
-def test_render_init_script_prefix_up_to_the_guard_is_posix_sh(pubkey, tmp_path):
+def test_render_init_script_prefix_up_to_the_guard_is_posix_sh(ssh_keys, tmp_path):
     # Everything dash executes before the re-exec must be POSIX sh: slice the
     # script from the top through the guard line and hand it to `sh -n`.
-    rendered = devbox.render_init_script(_box(), _global_config(pubkey))
+    rendered = devbox.render_init_script(_box(), _global_config(ssh_keys))
     prefix = rendered[:rendered.index(GUARD) + len(GUARD)] + "\n"
     script = tmp_path / "prefix.sh"
     script.write_text(prefix)
@@ -955,8 +962,8 @@ def _bash_base_mods():
     return list(devbox.WORKSPACE_BASE_MODS)
 
 
-def test_build_payload_has_driver_manifest_context_and_mods(isolated_mods, pubkey):
-    payload = _payload_map(_workspace(mode="clone", dir="r", url="https://x/y"), _global_config(pubkey))
+def test_build_payload_has_driver_manifest_context_and_mods(isolated_mods, ssh_keys):
+    payload = _payload_map(_workspace(mode="clone", dir="r", url="https://x/y"), _global_config(ssh_keys))
     assert payload["provision-driver.sh"].content == devbox.DRIVER_PATH.read_text()
     manifest_names = [line.split("\t")[0]
                       for line in payload["manifest"].content.splitlines()]
@@ -969,9 +976,9 @@ def test_build_payload_has_driver_manifest_context_and_mods(isolated_mods, pubke
     # Which workspace owns the account, so the driver can refuse to hand it to a
     # second one rather than silently sharing a home.
     assert "export DEVBOX_WORKSPACE=test-workspace" in ctx
-    # The host's public key, so the driver can authorize it for the agent account
+    # The public keys, so the driver can authorize them for the agent account
     # it creates. Public by definition, so it belongs in the payload.
-    assert "export DEVBOX_SSH_PUBKEY='ssh-ed25519 AAAAtest user@host'" in ctx
+    assert "export DEVBOX_SSH_AUTHORIZED_KEYS='ssh-ed25519 AAAAtest user@host'" in ctx
     assert "export DEVBOX_JJ_NAME='Alice Example'" in ctx   # shell-quoted (space)
     # The checkouts themselves travel as their own payload file, since there can
     # be any number of them; the context carries only their guest directories.
@@ -986,7 +993,7 @@ def test_build_payload_has_driver_manifest_context_and_mods(isolated_mods, pubke
         assert f"mods/{name}.sh" in payload
 
 
-def test_render_repos_is_tab_separated_in_config_order(pubkey):
+def test_render_repos_is_tab_separated_in_config_order(ssh_keys):
     # Same shape as the manifest, for the same reason: repo-bootstrap reads it
     # with plain IFS splitting and has no parser to spare.
     repos = [_repo("frontend", mode="push"),
@@ -996,13 +1003,13 @@ def test_render_repos_is_tab_separated_in_config_order(pubkey):
         "protos\tclone\tprotos\thttps://x/protos\n")
 
 
-def test_render_repos_empty_when_a_workspace_has_none(pubkey):
+def test_render_repos_empty_when_a_workspace_has_none(ssh_keys):
     assert devbox.render_repos([]) == ""
 
 
-def test_build_payload_repos_file_lists_every_checkout(isolated_mods, pubkey):
+def test_build_payload_repos_file_lists_every_checkout(isolated_mods, ssh_keys):
     ws = _workspace(repos=[_repo("frontend"), _repo("backend")])
-    payload = _payload_map(ws, _global_config(pubkey))
+    payload = _payload_map(ws, _global_config(ssh_keys))
     assert payload["repos"].content == "frontend\tpush\tfrontend\t\nbackend\tpush\tbackend\t\n"
     # ... and the context names their guest directories, nothing more.
     assert "export DEVBOX_REPO_DIRS=frontend,backend" in payload["context.env"].content
@@ -1017,40 +1024,40 @@ def test_build_payload_resolves_mods_from_the_markers_own_directory(isolated_mod
     assert devbox.resolve_mod("rust", ws.marker.mods_dir).read_text().endswith("echo rust\n")
 
 
-def test_build_payload_carries_no_creds(isolated_mods, pubkey):
+def test_build_payload_carries_no_creds(isolated_mods, ssh_keys):
     # Even with a global [env] token set, build_payload never embeds it.
-    gc = _global_config(pubkey, env={"GITHUB_TOKEN": "github_pat_x"})
+    gc = _global_config(ssh_keys, env={"GITHUB_TOKEN": "github_pat_x"})
     payload = _payload_map(_workspace(env={"SOME_KEY": "v"}), gc)
     assert "secret.env" not in payload
     assert not any("github_pat_x" in pf.content for pf in payload.values())
 
 
-def test_build_payload_appends_workspace_mods(isolated_mods, pubkey, tmp_path):
+def test_build_payload_appends_workspace_mods(isolated_mods, ssh_keys, tmp_path):
     (tmp_path / ".devbox" / "mods").mkdir(parents=True)
     (tmp_path / ".devbox" / "mods" / "rust.sh").write_text("#!/usr/bin/env bash\necho rust\n")
     workspace = _workspace(marker_dir=tmp_path, mods=["rust"])
-    payload = _payload_map(workspace, _global_config(pubkey))
+    payload = _payload_map(workspace, _global_config(ssh_keys))
     manifest_names = [line.split("\t")[0]
                       for line in payload["manifest"].content.splitlines()]
     assert manifest_names == [*_bash_base_mods(), "rust"]
     assert payload["mods/rust.sh"].content == "#!/usr/bin/env bash\necho rust\n"
 
 
-def test_build_payload_missing_jj_identity_dies(isolated_mods, pubkey, monkeypatch):
+def test_build_payload_missing_jj_identity_dies(isolated_mods, ssh_keys, monkeypatch):
     monkeypatch.setattr(devbox.shutil, "which", lambda name: None)  # no host jj fallback
-    gc = _global_config(pubkey, jj_name=None)
+    gc = _global_config(ssh_keys, jj_name=None)
     with pytest.raises(SystemExit):
         devbox.build_payload(_workspace(), gc, "alice")
 
 
-def test_build_payload_jj_identity_host_fallback(isolated_mods, pubkey, monkeypatch):
+def test_build_payload_jj_identity_host_fallback(isolated_mods, ssh_keys, monkeypatch):
     monkeypatch.setattr(devbox.shutil, "which", lambda name: "/usr/bin/jj")
     monkeypatch.setattr(
         devbox.subprocess, "run",
         lambda args, **k: subprocess.CompletedProcess(
             args, 0, {"user.name": "Host Jj Name", "user.email": "host@example.com"}[args[-1]] + "\n", ""),
     )
-    gc = _global_config(pubkey, jj_name=None, jj_email=None)
+    gc = _global_config(ssh_keys, jj_name=None, jj_email=None)
     ctx = _payload_map(_workspace(), gc)["context.env"].content
     assert "export DEVBOX_JJ_NAME='Host Jj Name'" in ctx
     assert "export DEVBOX_JJ_EMAIL=host@example.com" in ctx
@@ -1090,8 +1097,8 @@ def test_nix_string_quotes_plainly():
     assert devbox.nix_string("plain") == '"plain"'
 
 
-def test_build_payload_ships_the_flake_next_to_the_mods(isolated_mods, pubkey):
-    payload = _payload_map(_workspace(), _global_config(pubkey))
+def test_build_payload_ships_the_flake_next_to_the_mods(isolated_mods, ssh_keys):
+    payload = _payload_map(_workspace(), _global_config(ssh_keys))
     for name in ("flake.nix", "options.nix", "zshenv.nix"):
         assert payload[f"nix/{name}"].content == (devbox.NIX_DIR / name).read_text()
     for path in devbox.BUILTIN_MODULES_DIR.glob("*.nix"):
@@ -1102,11 +1109,11 @@ def test_build_payload_ships_the_flake_next_to_the_mods(isolated_mods, pubkey):
     assert not any(p.startswith("nix/workspace/") for p in payload)
 
 
-def test_build_box_payload_ships_no_flake(isolated_mods, pubkey):
+def test_build_box_payload_ships_no_flake(isolated_mods, ssh_keys):
     # home-manager describes one account's home: a box run has no attachment to
     # switch, and the privileged account stays on apt.
     payload = {pf.path: pf for pf in
-               devbox.build_box_payload("alice", _global_config(pubkey))}
+               devbox.build_box_payload("alice", _global_config(ssh_keys))}
     assert not any(p.startswith("nix/") for p in payload)
 
 
@@ -1149,7 +1156,7 @@ def _workspace_paths(payload):
 
 
 def test_a_workspace_nix_directory_ships_whole_and_nothing_beside_it(
-        isolated_mods, pubkey, tmp_path):
+        isolated_mods, ssh_keys, tmp_path):
     devbox_dir = tmp_path / ".devbox"
     nix_dir = _nix_dir(devbox_dir)
     (nix_dir / "skill").mkdir()
@@ -1162,7 +1169,7 @@ def test_a_workspace_nix_directory_ships_whole_and_nothing_beside_it(
     (nix_dir / ".git" / "config").write_text("x\n")
     (devbox_dir / "secrets.env").write_text("TOKEN=s3cret\n")
     (devbox_dir / "extra.nix").write_text("{ }\n")
-    payload = _payload_map(_workspace(marker_dir=tmp_path), _global_config(pubkey))
+    payload = _payload_map(_workspace(marker_dir=tmp_path), _global_config(ssh_keys))
     assert _workspace_paths(payload) == [
         "nix/workspace/alias", "nix/workspace/default.nix",
         "nix/workspace/logo.bin", "nix/workspace/skill/SKILL.md",
@@ -1186,51 +1193,51 @@ def test_a_workspace_nix_directory_ships_whole_and_nothing_beside_it(
 @pytest.mark.parametrize("target", ["../secrets.env", "/etc/hostname",
                                     "../nix/default.nix"])
 def test_a_symlink_leaving_the_nix_directory_is_an_error(
-        isolated_mods, pubkey, tmp_path, capsys, target):
+        isolated_mods, ssh_keys, tmp_path, capsys, target):
     (_nix_dir(tmp_path) / "leak").symlink_to(target)
     with pytest.raises(SystemExit):
         devbox.build_payload(_workspace(marker_dir=tmp_path, root_is_repo=False),
-                             _global_config(pubkey), "alice")
+                             _global_config(ssh_keys), "alice")
     assert "leaves" in capsys.readouterr().err
 
 
-def test_a_symlinked_nix_directory_is_an_error(isolated_mods, pubkey, tmp_path,
+def test_a_symlinked_nix_directory_is_an_error(isolated_mods, ssh_keys, tmp_path,
                                                capsys):
     (tmp_path / "default.nix").write_text("{ }\n")
     (tmp_path / "nix").symlink_to(".")
     with pytest.raises(SystemExit):
         devbox.build_payload(_workspace(marker_dir=tmp_path, root_is_repo=False),
-                             _global_config(pubkey), "alice")
+                             _global_config(ssh_keys), "alice")
     assert "is a symlink" in capsys.readouterr().err
 
 
 def test_a_symlink_chain_leaving_the_nix_directory_is_an_error(
-        isolated_mods, pubkey, tmp_path, capsys):
+        isolated_mods, ssh_keys, tmp_path, capsys):
     # `b` reads as a path inside nix/, but `a` is followed first.
     nix_dir = _nix_dir(tmp_path)
     (nix_dir / "a").symlink_to(".")
     (nix_dir / "b").symlink_to("a/../secrets.env")
     with pytest.raises(SystemExit):
         devbox.build_payload(_workspace(marker_dir=tmp_path, root_is_repo=False),
-                             _global_config(pubkey), "alice")
+                             _global_config(ssh_keys), "alice")
     assert "leaves" in capsys.readouterr().err
 
 
 def test_default_nix_may_link_to_another_file_in_the_nix_directory(
-        isolated_mods, pubkey, tmp_path):
+        isolated_mods, ssh_keys, tmp_path):
     nix_dir = tmp_path / "nix"
     nix_dir.mkdir()
     (nix_dir / "dev.nix").write_text("{ }\n")
     (nix_dir / "default.nix").symlink_to("dev.nix")
     payload = _payload_map(_workspace(marker_dir=tmp_path, root_is_repo=False),
-                           _global_config(pubkey))
+                           _global_config(ssh_keys))
     assert payload["nix/workspace/default.nix"].symlink
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads anything")
 @pytest.mark.parametrize("subdir,mode", [("locked", 0), (".", 0),
                                          ("locked", 0o400)])
-def test_an_unreadable_directory_in_nix_is_an_error(isolated_mods, pubkey,
+def test_an_unreadable_directory_in_nix_is_an_error(isolated_mods, ssh_keys,
                                                     tmp_path, capsys, subdir, mode):
     locked = _nix_dir(tmp_path) / subdir
     locked.mkdir(exist_ok=True)
@@ -1240,88 +1247,88 @@ def test_an_unreadable_directory_in_nix_is_an_error(isolated_mods, pubkey,
     try:
         with pytest.raises(SystemExit):
             devbox.build_payload(_workspace(marker_dir=tmp_path, root_is_repo=False),
-                                 _global_config(pubkey), "alice")
+                                 _global_config(ssh_keys), "alice")
     finally:
         locked.chmod(0o755)
     assert "cannot read" in capsys.readouterr().err
 
 
-def test_a_dangling_default_nix_is_an_error(isolated_mods, pubkey, tmp_path,
+def test_a_dangling_default_nix_is_an_error(isolated_mods, ssh_keys, tmp_path,
                                             capsys):
     (tmp_path / "nix").mkdir()
     (tmp_path / "nix" / "default.nix").symlink_to("gone.nix")
     with pytest.raises(SystemExit):
         devbox.build_payload(_workspace(marker_dir=tmp_path, root_is_repo=False),
-                             _global_config(pubkey), "alice")
+                             _global_config(ssh_keys), "alice")
     assert "does not resolve" in capsys.readouterr().err
 
 
 def test_a_repo_checked_out_in_the_nix_directory_is_an_error(
-        isolated_mods, pubkey, tmp_path, capsys):
+        isolated_mods, ssh_keys, tmp_path, capsys):
     workspace = _workspace(marker_dir=tmp_path, root_is_repo=False,
                            repos=[_repo(name="nix", mode="clone", url="https://x/y",
                                         root=tmp_path.resolve())])
     # Nothing checked out on the host (a guest-only clone): nothing to stage.
-    devbox.build_payload(workspace, _global_config(pubkey), "alice")
+    devbox.build_payload(workspace, _global_config(ssh_keys), "alice")
     (tmp_path / "nix").mkdir()
-    devbox.build_payload(workspace, _global_config(pubkey), "alice")   # not staged
+    devbox.build_payload(workspace, _global_config(ssh_keys), "alice")   # not staged
     (tmp_path / "nix" / "default.nix").write_text("{ }\n")
-    devbox.build_payload(workspace, _global_config(pubkey), "alice")   # no checkout
+    devbox.build_payload(workspace, _global_config(ssh_keys), "alice")   # no checkout
     (tmp_path / "nix" / ".git").mkdir()
     with pytest.raises(SystemExit):
-        devbox.build_payload(workspace, _global_config(pubkey), "alice")
+        devbox.build_payload(workspace, _global_config(ssh_keys), "alice")
     assert "Move the checkout" in capsys.readouterr().err
 
 
 def test_a_devbox_toml_workspace_nix_directory_sits_at_the_root(
-        isolated_mods, pubkey, tmp_path):
+        isolated_mods, ssh_keys, tmp_path):
     _nix_dir(tmp_path)
     (tmp_path / "frontend").mkdir()
     (tmp_path / "frontend" / "flake.nix").write_text("{ }\n")   # a repo's, not ours
     payload = _payload_map(_workspace(marker_dir=tmp_path, root_is_repo=False),
-                           _global_config(pubkey))
+                           _global_config(ssh_keys))
     assert _workspace_paths(payload) == ["nix/workspace/default.nix"]
 
 
 def test_a_default_nix_beside_the_config_is_ignored_with_a_warning(
-        isolated_mods, pubkey, tmp_path, capsys):
+        isolated_mods, ssh_keys, tmp_path, capsys):
     (tmp_path / "default.nix").write_text("{ }\n")
     payload = _payload_map(_workspace(marker_dir=tmp_path, root_is_repo=False),
-                           _global_config(pubkey))
+                           _global_config(ssh_keys))
     assert not _workspace_paths(payload)
     assert "ignoring" in capsys.readouterr().err
 
 
 def test_the_global_modules_directory_ships_whole(monkeypatch, isolated_mods,
-                                                  pubkey, tmp_path):
+                                                  ssh_keys, tmp_path):
     global_modules = tmp_path / "modules"
     (global_modules / "rust").mkdir(parents=True)
     (global_modules / "rust" / "default.nix").write_text("{ ... }: { }\n")
     (global_modules / "rust" / "cargo.toml").write_text("[x]\n")
     (global_modules / "sccache.nix").write_text("{ ... }: { }\n")
     monkeypatch.setattr(devbox.provision, "GLOBAL_MODULES_DIR", global_modules)
-    payload = _payload_map(_workspace(), _global_config(pubkey))
+    payload = _payload_map(_workspace(), _global_config(ssh_keys))
     assert sorted(p for p in payload if p.startswith("nix/my-modules/")) == [
         "nix/my-modules/rust/cargo.toml", "nix/my-modules/rust/default.nix",
         "nix/my-modules/sccache.nix"]
 
 
-def test_naming_a_module_in_mods_says_how_to_import_it(isolated_mods, pubkey,
+def test_naming_a_module_in_mods_says_how_to_import_it(isolated_mods, ssh_keys,
                                                         tmp_path, capsys):
     workspace = _workspace(marker_dir=tmp_path, mods=["uv"])
     with pytest.raises(SystemExit):
-        devbox.build_payload(workspace, _global_config(pubkey), "alice")
+        devbox.build_payload(workspace, _global_config(ssh_keys), "alice")
     err = capsys.readouterr().err
     assert "'uv' is a home-manager module" in err
     assert "devbox.builtinModules.uv" in err
 
 
-def test_a_nix_file_left_in_a_mods_directory_is_an_error(isolated_mods, pubkey,
+def test_a_nix_file_left_in_a_mods_directory_is_an_error(isolated_mods, ssh_keys,
                                                           tmp_path, capsys):
     _mods_dir(tmp_path).mkdir(parents=True)
     (_mods_dir(tmp_path) / "rust.nix").write_text("{ }\n")
     with pytest.raises(SystemExit):
-        devbox.build_payload(_workspace(marker_dir=tmp_path), _global_config(pubkey),
+        devbox.build_payload(_workspace(marker_dir=tmp_path), _global_config(ssh_keys),
                              "alice")
     assert "no longer live in a mods directory" in capsys.readouterr().err
 
@@ -1565,7 +1572,7 @@ def test_rev_keys_parse_with_workspace_over_global(tmp_path):
 
 
 def test_rev_keys_default_to_empty(tmp_path, global_config, monkeypatch):
-    monkeypatch.setattr(global_config, "read_ssh_pubkey", lambda: "ssh-ed25519 AAA")
+    monkeypatch.setattr(global_config, "ssh_authorized_keys", ["ssh-ed25519 AAA"])
     _write_marker(tmp_path, "")
     ws = devbox.resolve_workspace(tmp_path, global_config)
     assert (ws.nixpkgs_rev, ws.home_manager_rev) == ("", "")
@@ -1574,7 +1581,7 @@ def test_rev_keys_default_to_empty(tmp_path, global_config, monkeypatch):
 
 
 def test_rev_keys_reach_the_context(tmp_path, global_config, monkeypatch):
-    monkeypatch.setattr(global_config, "read_ssh_pubkey", lambda: "ssh-ed25519 AAA")
+    monkeypatch.setattr(global_config, "ssh_authorized_keys", ["ssh-ed25519 AAA"])
     _write_marker(tmp_path, 'nixpkgs_rev = "v1.2/x"\nhome_manager_rev = "abc"\n')
     ws = devbox.resolve_workspace(tmp_path, global_config)
     ctx = devbox.provision._workspace_context(ws, global_config, "alice")
@@ -1736,13 +1743,13 @@ def test_cloudflared_is_an_opt_in_module():
 
 
 def test_cloudflared_keeps_the_token_out_of_the_nix_expression(isolated_mods,
-                                                               pubkey, tmp_path):
+                                                               ssh_keys, tmp_path):
     # /nix/store is world-readable and shared by every attachment, so the module
     # may name the PATH of the 0600 creds file and nothing more.
     assert ".config/devbox/env" in _cloudflared_module()
     workspace = _workspace(marker_dir=tmp_path,
                            env={"CLOUDFLARE_TOKEN": devbox.EnvVar("cf_tok")})
-    payload = _payload_map(workspace, _global_config(pubkey))
+    payload = _payload_map(workspace, _global_config(ssh_keys))
     for pf in payload.values():
         if pf.path.startswith("nix/"):
             assert "cf_tok" not in pf.content
@@ -1781,7 +1788,7 @@ def test_cloudflared_unit_uses_the_sections_home_manager_expects():
 
 
 def test_the_retired_cloudflared_tunnel_mod_says_where_it_went(isolated_mods,
-                                                               pubkey, tmp_path,
+                                                               ssh_keys, tmp_path,
                                                                capsys):
     # Two mod names collapsed into one, so a config that still lists both is a
     # hard error naming the survivor - not a silent no-op, and not the generic
@@ -1790,7 +1797,7 @@ def test_the_retired_cloudflared_tunnel_mod_says_where_it_went(isolated_mods,
     marker_dir.mkdir()
     workspace = _workspace(marker_dir=marker_dir, mods=["cloudflared-tunnel"])
     with pytest.raises(SystemExit):
-        devbox.build_payload(workspace, _global_config(pubkey), "alice")
+        devbox.build_payload(workspace, _global_config(ssh_keys), "alice")
     err = capsys.readouterr().err
     assert "cloudflared-tunnel" in err
     assert "no longer exists" in err
@@ -2039,13 +2046,13 @@ def test_validate_playbooks_dep_listed_before_passes(isolated_mods, tmp_path):
     devbox.validate_playbooks(_workspace(marker_dir=tmp_path, mods=["b", "a"]))
 
 
-def test_build_payload_validates_mods(isolated_mods, pubkey, tmp_path):
+def test_build_payload_validates_mods(isolated_mods, ssh_keys, tmp_path):
     # build_payload is the choke point: a bad `requires` fails there (so
     # `devbox sync --mods` validates the full playbook).
     _write_workspace_mod(tmp_path, "rust", _mod('requires = ["nonexistent"]'))
     with pytest.raises(SystemExit):
         devbox.build_payload(_workspace(marker_dir=tmp_path, mods=["rust"]),
-                             _global_config(pubkey), "alice")
+                             _global_config(ssh_keys), "alice")
 
 
 # ---- `runas` / `packages` in a resolved ModSpec ------------------------------
@@ -2072,12 +2079,12 @@ def test_load_mod_specs_rejects_an_unknown_runas_target(isolated_mods, tmp_path)
         devbox.load_mod_specs(["rust"], _mods_dir(tmp_path))
 
 
-def test_build_payload_validates_runas(isolated_mods, pubkey, tmp_path):
+def test_build_payload_validates_runas(isolated_mods, ssh_keys, tmp_path):
     # Same choke point as `requires`: a bad target fails before any boot/SSH.
     _write_workspace_mod(tmp_path, "rust", _mod('runas = ["wheel"]'))
     with pytest.raises(SystemExit):
         devbox.build_payload(_workspace(marker_dir=tmp_path, mods=["rust"]),
-                             _global_config(pubkey), "alice")
+                             _global_config(ssh_keys), "alice")
 
 
 def _manifest_specs():
@@ -2386,21 +2393,21 @@ class _FakeCreateProvider:
         raise _CreateStop
 
 
-def _patch_create(monkeypatch, provider, pubkey):
+def _patch_create(monkeypatch, provider, ssh_keys):
     monkeypatch.setattr(devbox.cli, "get_provider", lambda name, gc: provider)
     monkeypatch.setattr(devbox.cli, "_check_name_unique", lambda gc, name: None)
     monkeypatch.setattr(devbox.cli, "build_box_payload", lambda admin, gc: [])
     monkeypatch.setattr(devbox.cli, "build_payload", lambda p, gc, admin: [])
-    return dataclasses.replace(_global_config(pubkey),
+    return dataclasses.replace(_global_config(ssh_keys),
                                aws=devbox.AwsConfig(region="us-east-1"))
 
 
-def test_cmd_box_create_passes_lightsail_flags_into_the_spec(monkeypatch, pubkey):
+def test_cmd_box_create_passes_lightsail_flags_into_the_spec(monkeypatch, ssh_keys):
     # The Lightsail flags have to reach the provider: without this, dropping
     # `lightsail=box.lightsail` from the InstanceSpec would stay green, because
     # every Lightsail field has a default.
     provider = _FakeCreateProvider(name="aws")
-    gc = _patch_create(monkeypatch, provider, pubkey)
+    gc = _patch_create(monkeypatch, provider, ssh_keys)
     args = _box_args("foo-gpu", provider="aws", bundle="medium_3_0")
     with pytest.raises(_CreateStop):
         devbox.cli.cmd_box_create(args, gc)
@@ -2414,10 +2421,10 @@ def test_cmd_box_create_passes_lightsail_flags_into_the_spec(monkeypatch, pubkey
     assert "DEVBOX_HOSTNAME='aws-foo-gpu'" in spec.user_data
 
 
-def test_cmd_box_create_on_an_existing_box_is_a_no_op(monkeypatch, pubkey, capsys):
+def test_cmd_box_create_on_an_existing_box_is_a_no_op(monkeypatch, ssh_keys, capsys):
     # `devbox create` is porcelain over this, so it has to be re-runnable.
     provider = _FakeCreateProvider(state="running")
-    gc = _patch_create(monkeypatch, provider, pubkey)
+    gc = _patch_create(monkeypatch, provider, ssh_keys)
     devbox.cli.cmd_box_create(_box_args("dev"), gc)     # no _CreateStop raised
     assert "already exists" in capsys.readouterr().out
     assert provider.seen == {}
@@ -2426,13 +2433,13 @@ def test_cmd_box_create_on_an_existing_box_is_a_no_op(monkeypatch, pubkey, capsy
 REBOOT = ["ssh", "alias", "sudo", "systemd-run", "--on-active=2", "systemctl", "reboot"]
 
 
-def _boot_ssh(monkeypatch, pubkey, marker, calls, boot_ids=("old", "old", "new"), marker_after=None):
+def _boot_ssh(monkeypatch, ssh_keys, marker, calls, boot_ids=("old", "old", "new"), marker_after=None):
     """Fake the whole of _boot_box's SSH side; `marker` is the reboot-required check
     (`marker_after` overrides it once the mods have run twice)."""
     provider = _FakeCreateProvider(name="aws")
     provider.create = lambda spec: None
     provider.address = lambda name: "1.2.3.4"
-    gc = _patch_create(monkeypatch, provider, pubkey)
+    gc = _patch_create(monkeypatch, provider, ssh_keys)
     boot_ids = iter(boot_ids)
 
     def run(argv, **kw):
@@ -2453,9 +2460,9 @@ def _boot_ssh(monkeypatch, pubkey, marker, calls, boot_ids=("old", "old", "new")
     return provider, gc
 
 
-def test_boot_box_reboots_and_reruns_the_mods_when_the_marker_is_there(monkeypatch, pubkey):
+def test_boot_box_reboots_and_reruns_the_mods_when_the_marker_is_there(monkeypatch, ssh_keys):
     calls = []
-    provider, gc = _boot_ssh(monkeypatch, pubkey, True, calls, marker_after=False)
+    provider, gc = _boot_ssh(monkeypatch, ssh_keys, True, calls, marker_after=False)
     devbox.cli.cmd_box_create(_box_args("dev", provider="aws"), gc)
     assert REBOOT in calls
     assert calls.count("mods") == 2
@@ -2464,33 +2471,33 @@ def test_boot_box_reboots_and_reruns_the_mods_when_the_marker_is_there(monkeypat
     assert sum(c[-1].endswith("boot_id") for c in calls if c != "mods") == 3
 
 
-def test_boot_box_does_not_reboot_without_the_marker(monkeypatch, pubkey):
+def test_boot_box_does_not_reboot_without_the_marker(monkeypatch, ssh_keys):
     calls = []
-    provider, gc = _boot_ssh(monkeypatch, pubkey, False, calls)
+    provider, gc = _boot_ssh(monkeypatch, ssh_keys, False, calls)
     devbox.cli.cmd_box_create(_box_args("dev", provider="aws"), gc)
     assert REBOOT not in calls
     assert calls.count("mods") == 1
 
 
-def test_boot_box_dies_when_the_first_boot_id_is_empty(monkeypatch, pubkey):
+def test_boot_box_dies_when_the_first_boot_id_is_empty(monkeypatch, ssh_keys):
     calls = []
-    provider, gc = _boot_ssh(monkeypatch, pubkey, True, calls, boot_ids=("",))
+    provider, gc = _boot_ssh(monkeypatch, ssh_keys, True, calls, boot_ids=("",))
     with pytest.raises(SystemExit):
         devbox.cli.cmd_box_create(_box_args("dev", provider="aws"), gc)
     assert REBOOT not in calls
 
 
-def test_boot_box_dies_when_the_marker_survives_the_reboot(monkeypatch, pubkey, capsys):
+def test_boot_box_dies_when_the_marker_survives_the_reboot(monkeypatch, ssh_keys, capsys):
     calls = []
-    provider, gc = _boot_ssh(monkeypatch, pubkey, True, calls)
+    provider, gc = _boot_ssh(monkeypatch, ssh_keys, True, calls)
     with pytest.raises(SystemExit):
         devbox.cli.cmd_box_create(_box_args("dev", provider="aws"), gc)
     assert calls.count("mods") == 2
     assert "uname -r" in capsys.readouterr().err
 
 
-def _box_sync(monkeypatch, pubkey, marker, calls):
-    provider, gc = _boot_ssh(monkeypatch, pubkey, marker, calls)
+def _box_sync(monkeypatch, ssh_keys, marker, calls):
+    provider, gc = _boot_ssh(monkeypatch, ssh_keys, marker, calls)
     monkeypatch.setattr(devbox.cli, "_ssh_ok", lambda alias: calls.append("ssh_ok") or True)
     monkeypatch.setattr(devbox.cli, "_resolve_box", lambda n, gc: (n, None, provider))
     monkeypatch.setattr(devbox.cli, "_admin_user", lambda p, n: "admin")
@@ -2499,9 +2506,9 @@ def _box_sync(monkeypatch, pubkey, marker, calls):
     devbox.cli.cmd_box_sync(argparse.Namespace(name="aws-dev", mods=True), gc)
 
 
-def test_cmd_box_sync_with_the_marker_prints_the_reboot_notice(monkeypatch, pubkey, capsys):
+def test_cmd_box_sync_with_the_marker_prints_the_reboot_notice(monkeypatch, ssh_keys, capsys):
     calls = []
-    _box_sync(monkeypatch, pubkey, True, calls)
+    _box_sync(monkeypatch, ssh_keys, True, calls)
     out = capsys.readouterr().out
     assert out.endswith(
         "  devbox box ssh aws-dev -- sudo systemctl reboot\n"
@@ -2512,49 +2519,49 @@ def test_cmd_box_sync_with_the_marker_prints_the_reboot_notice(monkeypatch, pubk
         ["ssh", "alias", "test", "-e", "/run/devbox-reboot-required"])
 
 
-def test_cmd_box_sync_without_the_marker_just_finishes(monkeypatch, pubkey, capsys):
+def test_cmd_box_sync_without_the_marker_just_finishes(monkeypatch, ssh_keys, capsys):
     calls = []
-    _box_sync(monkeypatch, pubkey, False, calls)
+    _box_sync(monkeypatch, ssh_keys, False, calls)
     out = capsys.readouterr().out
     assert out.endswith("done.\n")
     assert "reboot" not in out
 
 
-def test_cmd_create_boots_the_workspaces_own_box_when_it_is_missing(monkeypatch, pubkey):
+def test_cmd_create_boots_the_workspaces_own_box_when_it_is_missing(monkeypatch, ssh_keys):
     # The zero-config path: a workspace that never named a box owns one called
     # after itself, and `devbox create` boots it on the global [defaults].
     provider = _FakeCreateProvider()
-    gc = _patch_create(monkeypatch, provider, pubkey)
+    gc = _patch_create(monkeypatch, provider, ssh_keys)
     with pytest.raises(_CreateStop):
         devbox.cli.cmd_create(_create_args(), gc, _workspace(workspace="myproj"))
     assert provider.seen["spec"].name == "myproj"
 
 
-def test_cmd_create_refuses_to_invent_a_missing_shared_box(monkeypatch, pubkey):
+def test_cmd_create_refuses_to_invent_a_missing_shared_box(monkeypatch, ssh_keys):
     # A workspace pointing at a box that isn't there is a different matter:
     # guessing the shape of somebody else's shared machine is worse than saying
     # so, since hardware can't be changed afterwards.
     provider = _FakeCreateProvider()
-    gc = _patch_create(monkeypatch, provider, pubkey)
+    gc = _patch_create(monkeypatch, provider, ssh_keys)
     with pytest.raises(SystemExit):
         devbox.cli.cmd_create(_create_args(), gc, _workspace(box="ec2-shared"))
     assert provider.seen == {}
 
 
-def test_cmd_create_boots_a_named_box_when_given_box_flags(monkeypatch, pubkey):
+def test_cmd_create_boots_a_named_box_when_given_box_flags(monkeypatch, ssh_keys):
     # ...unless this command line said what shape it should be.
     provider = _FakeCreateProvider()
-    gc = _patch_create(monkeypatch, provider, pubkey)
+    gc = _patch_create(monkeypatch, provider, ssh_keys)
     with pytest.raises(_CreateStop):
         devbox.cli.cmd_create(_create_args(vcpus=8), gc, _workspace(box="shared"))
     assert provider.seen["spec"].name == "shared"
     assert provider.seen["spec"].vcpus == 8
 
 
-def test_cmd_create_takes_the_provider_from_the_box_name(monkeypatch, pubkey):
+def test_cmd_create_takes_the_provider_from_the_box_name(monkeypatch, ssh_keys):
     # `box = "kube-dev"` plus box flags must not fall back to libvirt.
     provider = _FakeCreateProvider()
-    gc = _patch_create(monkeypatch, provider, pubkey)
+    gc = _patch_create(monkeypatch, provider, ssh_keys)
     monkeypatch.setattr(devbox.cli, "_resolve_target",
                         lambda args, ws, gc: ("kube-dev", "kubevirt", provider))
     with pytest.raises(_CreateStop):
@@ -2562,11 +2569,11 @@ def test_cmd_create_takes_the_provider_from_the_box_name(monkeypatch, pubkey):
     assert (provider.seen["spec"].name, provider.seen["spec"].provider) == ("kube-dev", "kubevirt")
 
 
-def test_cmd_create_refuses_an_agent_user_that_is_the_boxs_admin(monkeypatch, pubkey):
+def test_cmd_create_refuses_an_agent_user_that_is_the_boxs_admin(monkeypatch, ssh_keys):
     # The rule config.py can't check: the box's privileged account is a property
     # of the machine, so the collision only shows up at attach time.
     provider = _FakeCreateProvider(state="running")
-    gc = _patch_create(monkeypatch, provider, pubkey)
+    gc = _patch_create(monkeypatch, provider, ssh_keys)
     monkeypatch.setattr(devbox.cli, "_admin_user", lambda provider, name: "alice")
     with pytest.raises(SystemExit):
         devbox.cli.cmd_create(_create_args(), gc, _workspace(agent_user="alice"))
